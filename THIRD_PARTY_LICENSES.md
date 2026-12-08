@@ -232,7 +232,7 @@ Used in: karpathy-guidelines. Declared MIT in the upstream skill frontmatter, RE
 
 ## Akindu23/my-agent-skills (© Akindu23)
 
-Used in: wayfinder, postgres-patterns. Used with the author's permission; the upstream license file is pending.
+Used in: wayfinder (Akindu23's modified version of mattpocock/skills wayfinder), postgres-patterns. The upstream license file is pending.
 
 ## cloudflare/oxlint-config (Apache License 2.0)
 

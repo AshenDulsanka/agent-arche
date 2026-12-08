@@ -181,8 +181,8 @@ Agent Arche is an original integration. Many skills are adapted, merged and rewr
 |---|---|---|
 | [cursor/plugins: pstack](https://github.com/cursor/plugins/tree/main/pstack) by Lauren Tan | `tdd`, `blast-radius`, `correct`, `writing` (unslop + technical-writing), `reframe` (+ in-your-own-words), `figure-it-out` (+ show-me-your-work), `how`, `automate-me`, the `deslop` comment pass (no-comments), the `diff-review` proof rule (interrogate) | MIT |
 | [cursor/plugins: cursor-team-kit, thermos](https://github.com/cursor/plugins) by Cursor | `deslop`, `thermo-nuclear-code-quality-review`, `diff-review` devex and feature-leak checks | MIT |
-| [mattpocock/skills](https://github.com/mattpocock/skills) | `tdd`, `diagnosing-bugs`, `handoff`, `grilling`, `domain-modeling`, `to-spec`, `to-tickets`, `codebase-design`, `improve-codebase-architecture`, `project-startup` templates | MIT |
-| [Akindu23/my-agent-skills](https://github.com/Akindu23/my-agent-skills) | `wayfinder`, `postgres-patterns` (used with the author's permission) | pending |
+| [mattpocock/skills](https://github.com/mattpocock/skills) | `tdd`, `diagnosing-bugs`, `handoff`, `grilling`, `domain-modeling`, `to-spec`, `to-tickets`, `codebase-design`, `improve-codebase-architecture`, `project-startup` templates, `wayfinder` (original, via Akindu23's modified version) | MIT |
+| [Akindu23/my-agent-skills](https://github.com/Akindu23/my-agent-skills) | `wayfinder` (a modified version of mattpocock's wayfinder), `postgres-patterns` | pending |
 | [jakubkrehel/skills](https://github.com/jakubkrehel/skills) | `design`, `motion`, `design-review`, `ui-workbench`, `taste` | MIT |
 | [emilkowalski/skills](https://github.com/emilkowalski/skills) | `motion`, `design`, `design-review`, `ui-workbench`, `taste` | MIT |
 | [ibelick/skills](https://github.com/ibelick/skills) | `taste` (extract-taste) | MIT |

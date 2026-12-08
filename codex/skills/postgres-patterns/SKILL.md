@@ -187,4 +187,4 @@ REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 
 ## Credits
 
-Adapted from Akindu23/my-agent-skills (skills/postgres-patterns) at d84a9b5bd6aab9fdbce058db246445d4c69fad2b, used with permission (license pending), © Akindu23; itself based on Supabase Agent Skills, MIT, © Supabase.
+Adapted from Akindu23/my-agent-skills (skills/postgres-patterns) at d84a9b5bd6aab9fdbce058db246445d4c69fad2b, license pending, © Akindu23; itself based on Supabase Agent Skills, MIT, © Supabase.

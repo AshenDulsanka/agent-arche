@@ -91,4 +91,4 @@ When the destination was a decision rather than a build, summarize the route (De
 
 ## Credits
 
-Adapted from Akindu23/my-agent-skills (skills/wayfinder, including scripts/map.html; renderer rewritten in Node) at 417f051002ec158a8a8316c11094768d89bb8d25, used with permission (license pending), © Akindu23; based on mattpocock/skills (skills/engineering/wayfinder) at b2fb44151ea2afdfc7a15b5928eff495285e2dc4, MIT, © 2026 Matt Pocock.
+Adapted from Akindu23/my-agent-skills (skills/wayfinder, including scripts/map.html; renderer rewritten in Node) at 417f051002ec158a8a8316c11094768d89bb8d25, license pending, © Akindu23; Akindu23's version is a modified version of mattpocock/skills (skills/engineering/wayfinder) at b2fb44151ea2afdfc7a15b5928eff495285e2dc4, MIT, © 2026 Matt Pocock.

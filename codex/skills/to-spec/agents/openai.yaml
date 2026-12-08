@@ -1,7 +1,6 @@
 interface:
-  display_name: "Conversation to Spec"
-  short_description: "Synthesize an approved project specification"
-  default_prompt: "Use $to-spec to turn this conversation into a reviewable specification draft."
-
+  display_name: "To Spec"
+  short_description: "Turn the conversation into a published spec"
+  default_prompt: "Use $to-spec for this task."
 policy:
   allow_implicit_invocation: false

@@ -1,4 +1,4 @@
 interface:
   display_name: "Diagnosing Bugs"
-  short_description: "Reproduce and isolate difficult software failures"
-  default_prompt: "Use $diagnosing-bugs to reproduce and isolate this failure before proposing a fix."
+  short_description: "Feedback-loop-first diagnosis for hard bugs and performance regressions."
+  default_prompt: "Use $diagnosing-bugs for this task."

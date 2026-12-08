@@ -1,0 +1,6 @@
+interface:
+  display_name: "Automate Me"
+  short_description: "Turn your working style into a personal mode skill"
+  default_prompt: "Use $automate-me for this task."
+policy:
+  allow_implicit_invocation: false

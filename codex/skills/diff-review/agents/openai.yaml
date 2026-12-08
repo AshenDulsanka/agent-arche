@@ -1,0 +1,4 @@
+interface:
+  display_name: "Diff Review"
+  short_description: "Review a branch, PR, commit range or working-tree diff on two separate axes, Standards and Spec."
+  default_prompt: "Use $diff-review for this task."

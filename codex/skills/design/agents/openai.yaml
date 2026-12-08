@@ -1,4 +1,4 @@
 interface:
-  display_name: "Product Design"
-  short_description: "Design, implement, and critique product interfaces"
-  default_prompt: "Use $design to improve this interface while preserving the product context."
+  display_name: "Design"
+  short_description: "Build and polish UI with exact values"
+  default_prompt: "Use $design for this task."

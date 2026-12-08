@@ -190,6 +190,7 @@ Agent Arche is an original integration. Many skills are adapted, merged and rewr
 | [cloudflare/oxlint-config](https://github.com/cloudflare/oxlint-config) | `migrate-oxlint-config` | Apache-2.0 |
 | [supabase/agent-skills](https://github.com/supabase/agent-skills) | `postgres-patterns` | MIT |
 | [vercel-labs/skills](https://github.com/vercel-labs/skills) | installer skill selector | MIT |
+| [pbakaus/impeccable](https://github.com/pbakaus/impeccable), [Leonxlnx/taste-skill](https://github.com/Leonxlnx/taste-skill), [cyxzdev/Uncodixfy](https://github.com/cyxzdev/Uncodixfy) | inspiration for the design direction and style references carried over from v1 | see upstream |
 | [poteto on concrete agent techniques](https://x.com/poteto/status/2130046873268334977) | the determinism-first design | n/a |
 | [Clack](https://github.com/bombshell-dev/clack), [picocolors](https://github.com/alexeyraspopov/picocolors) | CLI prompts and colors | MIT |
 

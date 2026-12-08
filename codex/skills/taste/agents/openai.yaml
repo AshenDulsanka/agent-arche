@@ -1,0 +1,6 @@
+interface:
+  display_name: "Taste"
+  short_description: "Capture a style, explain a build, write DESIGN.md"
+  default_prompt: "Use $taste for this task."
+policy:
+  allow_implicit_invocation: false

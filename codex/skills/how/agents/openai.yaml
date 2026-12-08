@@ -1,0 +1,6 @@
+interface:
+  display_name: "How"
+  short_description: "Explain how a part of the codebase works"
+  default_prompt: "Use $how for this task."
+policy:
+  allow_implicit_invocation: false

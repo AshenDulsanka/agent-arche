@@ -1,0 +1,4 @@
+interface:
+  display_name: "Domain Modeling"
+  short_description: "Sharpen domain terms, GLOSSARY.md and ADRs"
+  default_prompt: "Use $domain-modeling for this task."

@@ -1,19 +1,24 @@
 ---
 name: security-audit
-description: Threat-model, test, and review security-sensitive code changes. Use for authentication, authorization, sessions, secrets, untrusted input, API routes, SQL, file access, uploads, redirects, SSRF-prone outbound requests, serialization, cryptography, payments, or sensitive data; also use when the user requests an OWASP or vulnerability audit. Do not trigger for unrelated code merely because security is generally important.
+description: Threat-model, test and review security-sensitive changes (auth, sessions, secrets, untrusted input, routes, SQL, files, uploads, redirects, outbound requests, crypto, payments, sensitive data), or run a requested OWASP or vulnerability audit.
 argument-hint: "[branch | PR number | path]"
-allowed-tools: Bash(git diff *) Bash(git log *) Bash(git show *) Bash(git status *) Bash(gh pr view *) Bash(gh pr diff *)
 ---
 
 # Security Audit
 
 Use OWASP categories as coverage prompts, not as a context-free checklist. Review only unless the user asks for fixes.
 
+## Critical rules
+
+- Never print, paste or commit a secret value; write `<REDACTED>` in its place. Read secrets from the environment in any harness you build.
+- Never test production or third-party systems without explicit authorization.
+- A clean review means "no findings in this scope", never "secure".
+
 ## 1. Scope the trust boundary
 
 Identify the protected assets, actors, entry points, trust boundaries, data flow, and attacker-controlled inputs. Read the changed code plus authentication middleware, authorization checks, validators, persistence boundaries, configuration, callers, and tests that determine the real behavior.
 
-If the request is diff-based, pin the same review range as `diff-review`. If it is a broader audit, agree or infer a bounded subsystem; do not imply the whole application was audited when only a slice was inspected.
+If the request is diff-based, pin the same review range as `.claude/skills/diff-review/SKILL.md` (base branch from `.agent-arche/config.json`, or `node .claude/arche/arche.cjs changed`). If it is a broader audit, agree or infer a bounded subsystem; do not imply the whole application was audited when only a slice was inspected.
 
 ## 2. Map relevant threats
 
@@ -37,11 +42,11 @@ Prefer the narrowest safe proof:
 
 1. Existing security or integration tests.
 2. A focused regression test at the public boundary.
-3. Static analysis, dependency audit, secret scan, or framework security check already available in the repo.
+3. Static analysis, dependency audit, secret scan, or framework security check already available in the repo, run in the project's dev container or via a make target.
 4. A local request or browser harness using synthetic data and non-destructive payloads.
 5. Manual data-flow review when execution is unavailable.
 
-Test both allowed and denied cases. For authorization, vary identity, role, tenant, resource owner, and object identifier. For input attacks, verify the sink and encoding/parameterization rather than spraying generic payloads. Never test production or third-party systems without explicit authorization.
+Test both allowed and denied cases. For authorization, vary identity, role, tenant, resource owner, and object identifier. For input attacks, verify the sink and encoding/parameterization rather than spraying generic payloads.
 
 ## 4. Report
 
@@ -54,6 +59,6 @@ Each finding must include:
 - the smallest effective remediation;
 - a regression test recommendation.
 
-Separate confirmed vulnerabilities from defense-in-depth suggestions. Include the scoped surfaces, tools/checks actually run, results, and untested areas. A clean review means “no findings in this scope,” never “secure.”
+Separate confirmed vulnerabilities from defense-in-depth suggestions. Include the scoped surfaces, tools/checks actually run, results, and untested areas.
 
-When fixes are authorized, route implementation through `implement`, add a failing regression test where possible, and re-run the exact security proof after the fix.
+When fixes are authorized, follow `.claude/skills/implement/SKILL.md` when installed, add a failing regression test where possible (see `.claude/skills/tdd/SKILL.md`), and re-run the exact security proof after the fix.

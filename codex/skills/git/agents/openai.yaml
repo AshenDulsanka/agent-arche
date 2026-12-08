@@ -1,4 +1,4 @@
 interface:
-  display_name: "Git Workflow"
-  short_description: "Create clean branches, commits, and pull requests"
-  default_prompt: "Use $git to prepare the requested Git change with repository conventions."
+  display_name: "Git"
+  short_description: "Branch, commit and pull request conventions and safe Git hygiene."
+  default_prompt: "Use $git for this task."

@@ -1,4 +1,6 @@
 interface:
   display_name: "Project Startup"
-  short_description: "Configure context for a new Agent Arche project"
-  default_prompt: "Use $project-startup to configure this new project without replacing existing conventions."
+  short_description: "First-run setup of checks, memory and agent docs"
+  default_prompt: "Use $project-startup for this task."
+policy:
+  allow_implicit_invocation: false

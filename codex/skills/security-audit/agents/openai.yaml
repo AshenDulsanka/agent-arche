@@ -1,4 +1,4 @@
 interface:
   display_name: "Security Audit"
-  short_description: "Threat-model and review security-sensitive changes"
-  default_prompt: "Use $security-audit to inspect this security-sensitive change for concrete risks."
+  short_description: "Threat-model, test and review security-sensitive changes (auth, sessions, secrets, untrusted input, routes, SQL, files, "
+  default_prompt: "Use $security-audit for this task."

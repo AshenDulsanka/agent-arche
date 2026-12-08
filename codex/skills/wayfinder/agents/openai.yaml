@@ -1,0 +1,6 @@
+interface:
+  display_name: "Wayfinder"
+  short_description: "Chart and resolve a decision map for a big, foggy effort"
+  default_prompt: "Use $wayfinder for this task."
+policy:
+  allow_implicit_invocation: false

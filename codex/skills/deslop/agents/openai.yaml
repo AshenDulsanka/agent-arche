@@ -1,0 +1,4 @@
+interface:
+  display_name: "Deslop"
+  short_description: "Remove AI code slop and needless comments without changing behavior."
+  default_prompt: "Use $deslop for this task."

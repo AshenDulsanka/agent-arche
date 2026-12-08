@@ -1,4 +1,4 @@
 interface:
   display_name: "Karpathy Guidelines"
-  short_description: "Keep coding changes simple, scoped, and verifiable"
-  default_prompt: "Use $karpathy-guidelines to keep this coding task scoped and verifiable."
+  short_description: "Guardrails against common LLM coding mistakes."
+  default_prompt: "Use $karpathy-guidelines for this task."

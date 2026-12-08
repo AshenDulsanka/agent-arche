@@ -1,0 +1,6 @@
+interface:
+  display_name: "Migrate Oxlint Config"
+  short_description: "Migrate to @cloudflare/oxlint-config rule by rule"
+  default_prompt: "Use $migrate-oxlint-config for this task."
+policy:
+  allow_implicit_invocation: false

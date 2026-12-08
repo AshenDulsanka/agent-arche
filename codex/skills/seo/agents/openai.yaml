@@ -1,4 +1,4 @@
 interface:
-  display_name: "SEO"
-  short_description: "Improve crawlability, metadata, and search performance"
-  default_prompt: "Use $seo to audit and improve this site search behavior."
+  display_name: "Seo"
+  short_description: "Implement or audit search-specific site behavior (crawlability, sitemap, canonicals, metadata, structured data, Core Web"
+  default_prompt: "Use $seo for this task."

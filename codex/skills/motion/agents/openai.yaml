@@ -1,0 +1,4 @@
+interface:
+  display_name: "Motion"
+  short_description: "Build, review and audit UI animation"
+  default_prompt: "Use $motion for this task."

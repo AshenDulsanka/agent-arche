@@ -1,0 +1,4 @@
+interface:
+  display_name: "Correct"
+  short_description: "Turn a mistake agents keep repeating in this repo into a type, lint rule or test instead of a prose rule."
+  default_prompt: "Use $correct for this task."

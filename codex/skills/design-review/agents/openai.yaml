@@ -1,0 +1,4 @@
+interface:
+  display_name: "Design Review"
+  short_description: "Ranked read-only review of a screen or UI diff"
+  default_prompt: "Use $design-review for this task."

@@ -1,84 +1,75 @@
 ---
 name: project-startup
-description: Optional first-run setup for a new or unconfigured Agent Arche project. Build a fixed-size manifest, create only evidenced durable memory cards when memory is installed, and configure docs/agents context. Do not use for established projects whose agent context is already configured.
+description: First-run setup for a new or unconfigured agent-arche project: verify the configured checks, write the memory manifest and the few evidenced memory cards, and configure docs/agents context. Use once per project, when the user asks to set it up.
 disable-model-invocation: true
-allowed-tools: Bash(node .claude/context/context.cjs *)
 ---
 
 # Project startup
 
-Use this once for a new or genuinely unconfigured project. Stop immediately when existing project instructions, `docs/agents/`, and the selected workspace features already provide sufficient context.
-
-## 1. Detect the installed scope
-
-Read `.claude/agent-arche.json`.
-
-- `skills`: no hooks or memory setup.
-- `skills-hooks`: configure project docs only; no memory.
-- `skills-memory` or `subagents`: configure project docs and indexed memory.
-
-Do not create features the selected scope did not install.
-
-## 2. Investigate before asking
-
-Read only existing entry points relevant to configuration:
-
-- Applicable `CLAUDE.md`
-- `README.md` and the package manifest
-- Top-level application/source layout
-- Existing architecture, domain, issue, and contribution docs
-- Git remote and existing issue templates
-
-Determine purpose, users, stack, canonical checks, current focus, tracker, domain-doc layout, and durable constraints. Ask concise questions only for decisions the repository cannot answer. Never use quotas for decisions, patterns, features, or gotchas.
-
-## 3. Configure engineering context
-
-Create or update only what is missing:
-
-- `docs/agents/issue-tracker.md`
-- `docs/agents/triage-labels.md`
-- `docs/agents/domain.md`
-- An `## Agent skills` block in an existing root `CLAUDE.md`
-
-Use the reference templates in this skill folder. If no root instruction file exists, ask before creating one. Preserve existing conventions and never invent tracker commands, labels, or domain boundaries.
-
-## 4. Bootstrap memory when installed
-
-Keep `memory/manifest.md` below roughly 250 tokens. Record only:
-
-- Product purpose and primary users
-- Stack and deployment
-- Canonical check, test, and build commands
-- Current active area
-- A few cross-cutting durable constraints
-
-Create a separate card only when evidence establishes durable knowledge that will affect future work:
-
-- Architecture or product decision
-- Reusable project-specific pattern
-- Recurring non-obvious gotcha
-- Constraint not obvious from current code
-
-Use the templates in `memory/templates/`. Give every card a stable `id`, `kind`, `status`, one-sentence `summary`, relevant `tags`, `paths`, and `symbols`. Cite repository evidence. Do not create session notes, feature catalogs, or duplicates of source code and existing docs.
-
-Run:
-
-```bash
-node .claude/context/context.cjs index --refresh
-node .claude/context/context.cjs check
-node .claude/context/context.cjs query --task "project startup verification"
-```
-
-Do not append links to `memory/_MOC.md`; it must remain fixed-size.
-
-## 5. Report
-
-Report installed scope, files created or updated, unresolved gaps, and the context-query result. Do not claim memory is complete; it should grow only when durable novelty appears.
+Use this once for a new or genuinely unconfigured project. Stop as soon as the existing `CLAUDE.md`, `docs/agents/` and memory already give enough context; report what is already there.
 
 ## Rules
 
-- Never overwrite a configured vault or project convention without explicit permission.
-- Never fabricate rationale, commands, labels, or historical mistakes.
-- Facts already obvious from code do not need memory duplication.
-- Routine work needs no memory note.
-- This skill is optional and should not be installed for projects that do not need startup configuration.
+- Never overwrite an existing convention, config value or memory card without explicit permission.
+- Never fabricate rationale, commands, labels or past mistakes. Every fact cites repository evidence.
+- Ask only what the repository cannot answer, one question at a time, with your recommended answer.
+- Create only features that are installed. Facts obvious from the code do not go into memory.
+
+## 1. Detect what is installed
+
+- `node .claude/arche/arche.cjs` exists: the harness script is installed (memory, checks, deslop state).
+- `.agent-arche/config.json`: configured checks and base branch.
+- `memory/manifest.md` and `memory/cards/`: memory.
+- `.claude/agents/`: subagents (`Explore`, `test-runner`, `reviewer`).
+
+Skip every step below whose feature is missing. Without `node .claude/arche/arche.cjs`, configure `docs/agents/` only.
+
+## 2. Investigate before asking
+
+Read only the entry points that matter for configuration: `CLAUDE.md`, `README.md`, the package manifest or equivalent, the top-level source layout, the Makefile, compose files and `.github/workflows/`, existing architecture, domain, issue and contribution docs, the git remote and issue templates.
+
+Determine: purpose and users, stack and deployment, the canonical lint, type-check, test and build commands (as make targets or dev-container commands, never `npm`/`npx` on the host), the base branch, the current focus, the tracker, the domain-doc layout, and durable constraints. Delegate a wide read to the
+`Explore`
+subagent when installed.
+
+## 3. Verify `.agent-arche/config.json`
+
+The installer detected `checks.fast`, `checks.full` and `baseBranch`. Compare them with what CI actually runs (`.github/workflows/`) and the Makefile:
+
+- `fast` should be cheap (lint and type check); `full` should match CI (for example `make ci`).
+- `baseBranch` should be the branch PRs target.
+
+Propose corrections and edit only after the user agrees. Then run `node .claude/arche/arche.cjs check` and `node .claude/arche/arche.cjs check --full` and report the result. A failure that exists before any change is a finding to report, not something to fix silently.
+
+## 4. Configure engineering context
+
+Create or update only what is missing, from the templates in `references/`:
+
+- `docs/agents/issue-tracker.md` from [references/issue-tracker-github.md](references/issue-tracker-github.md) or [references/issue-tracker-local.md](references/issue-tracker-local.md)
+- `docs/agents/triage-labels.md` from [references/triage-labels.md](references/triage-labels.md)
+- `docs/agents/domain.md` from [references/domain.md](references/domain.md)
+- An `## Agent skills` block in the root `CLAUDE.md` that points at `docs/agents/`. If no root `CLAUDE.md` exists, ask before creating one.
+
+Never invent tracker commands, labels or domain boundaries. Do not create `GLOSSARY.md` or `docs/adr/` here: the domain-modeling skill creates them when the first term or decision is resolved. If the repo has a legacy `CONTEXT.md`, note it in `domain.md` and offer the rename to `GLOSSARY.md`.
+
+## 5. Bootstrap memory
+
+`memory/manifest.md` is loaded every session: keep it under about 250 tokens. Record only:
+
+- product purpose and primary users
+- stack and deployment
+- the canonical check, test and build commands (or "see `.agent-arche/config.json`")
+- the current active area
+- a few cross-cutting durable constraints
+
+Create a card only for durable knowledge that will change future work and is not visible in the code: an architecture or product decision, a reusable project-specific pattern, a recurring non-obvious gotcha, or a constraint. Use `node .claude/arche/arche.cjs mem add <kind> "<one-sentence summary>" --paths <globs> --tags <tags>`, then fill in the card body with the evidence. It refuses near-duplicates; do not force them. Expect zero to five cards on a first run, not a catalog.
+
+Then run `node .claude/arche/arche.cjs mem check` and fix what it reports, and `node .claude/arche/arche.cjs mem query "project startup"` to confirm the cards surface.
+
+## 6. Report
+
+Report: what is installed, the checks result, files created or updated, cards added (IDs and summaries), unresolved gaps, and questions the user still has to answer. Do not claim memory is complete; it grows only when durable novelty appears.
+
+## Credits
+
+Tracker, label and domain templates adapted from mattpocock/skills (skills/engineering/setup-matt-pocock-skills) at b2fb44151ea2afdfc7a15b5928eff495285e2dc4, MIT, © 2026 Matt Pocock.

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Writing"
+  short_description: "Write or edit prose so a tired engineer gets it on the first read, with no AI tells."
+  default_prompt: "Use $writing for this task."

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Blast Radius"
+  short_description: "Find what a change could break outside its diff and prove the one fact that makes it safe by running real code."
+  default_prompt: "Use $blast-radius for this task."

@@ -28,7 +28,7 @@
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node --test test/ && tsx --test test/selector.test.ts",
+    "test": "node --test \"test/*.test.cjs\" && tsx --test test/selector.test.ts",
     "skills:build": "node scripts/build-skills.mjs",
     "skills:check": "node scripts/build-skills.mjs --check",
     "check": "npm run typecheck && npm run skills:check && npm test",

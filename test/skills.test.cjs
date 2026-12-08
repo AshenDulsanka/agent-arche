@@ -1,0 +1,47 @@
+'use strict';
+// Skill files are copied into every repo, where `git diff --check` and format checks run on them.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+
+function files(dir) {
+  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+    const full = path.join(dir, e.name);
+    return e.isDirectory() ? files(full) : [full];
+  });
+}
+
+test('skill files have no trailing whitespace', () => {
+  const root = path.join(__dirname, '..', 'skills');
+  const bad = [];
+  for (const file of files(root)) {
+    fs.readFileSync(file, 'utf8').split('\n').forEach((line, i) => {
+      if (/[ \t]+\r?$/.test(line)) bad.push(`${path.relative(root, file)}:${i + 1}`);
+    });
+  }
+  assert.deepStrictEqual(bad, []);
+});
+
+test('shifts.cjs: default session file is per checkout path and site; explicit files must exist', () => {
+  const { stateFile, sessionFor } = require('../skills/design-review/scripts/shifts.cjs');
+  const os = require('node:os');
+  const cwd = process.cwd();
+  const a = fs.mkdtempSync(path.join(os.tmpdir(), 'a-')), b = fs.mkdtempSync(path.join(os.tmpdir(), 'b-'));
+  fs.mkdirSync(path.join(a, 'app')); fs.mkdirSync(path.join(b, 'app'));
+  try {
+    const site = { baseURL: 'http://localhost:3000' };
+    process.chdir(path.join(a, 'app'));
+    const inA = stateFile(site);
+    const otherSite = stateFile({ baseURL: 'http://localhost:4000' });
+    process.chdir(path.join(b, 'app'));
+    const inB = stateFile(site);
+    assert.notStrictEqual(inA, inB, 'same-named checkouts get different files');
+    assert.notStrictEqual(inA, otherSite, 'different sites get different files');
+    assert.ok(!inA.startsWith(a), 'default file is outside the checkout');
+    assert.strictEqual(sessionFor(site), undefined, 'missing default session: anonymous run');
+    assert.throws(() => sessionFor({ ...site, storageState: 'missing.json' }), /does not exist/);
+  } finally {
+    process.chdir(cwd);
+  }
+});

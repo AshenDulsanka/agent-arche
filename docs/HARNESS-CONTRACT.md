@@ -1,0 +1,58 @@
+# Harness contract (what skills may rely on)
+
+Skills are installed with or without the hooks. Every command below is optional at runtime:
+a skill says "if `{{ARCHE}}` exists, run …; otherwise …" and still works without it.
+
+## `{{ARCHE}}` commands
+
+One Node script with no dependencies, installed at `.claude/arche/arche.cjs` (Claude Code) or
+`.codex/arche/arche.cjs` (Codex).
+
+| Command | Does |
+|---|---|
+| `mem query "<task>" [--paths a,b]` | Top memory cards for a task: `ID  summary` lines |
+| `mem show <ID>` | Full card |
+| `mem add <kind> "<summary>" [--paths globs] [--tags t]` | New card from template; refuses near-duplicates |
+| `mem verify <ID>` | Marks a card re-verified at HEAD |
+| `mem check` | Validates cards (fields, size, expiry, dead paths, drift) |
+| `check [--full]` | Runs the project's configured checks (`fast` by default, `full` with `--full`); prints only failures |
+| `changed` | Files changed on this branch: merge-base with the base branch plus working tree |
+| `deslop status` | `pending`, `in-progress <done dirs>`, or `done <baselineCommit>` |
+| `deslop files` | Files to clean now: the next directory during the first pass, or files changed since the baseline afterwards |
+| `deslop mark <dir> \| --done` | Records progress: a finished directory, or the whole pass done at HEAD |
+
+## Files in the target project
+
+| Path | Committed | Contents |
+|---|---|---|
+| `.agent-arche/config.json` | yes | `{ "checks": { "fast": "make lint typecheck", "full": "make ci" }, "baseBranch": "development" }` (detected at install, editable) |
+| `.agent-arche/state.json` | yes | `{ "deslop": { "status", "baselineCommit", "doneDirs": [] } }` |
+| `memory/manifest.md` | yes | Project overview, at most ~250 tokens |
+| `memory/cards/<ID>.md` | yes | One durable fact per card |
+| `.agent-arche/handoff.md` | no (gitignored) | Short-lived continuation notes |
+
+## Hooks (installed by the hooks scopes)
+
+- SessionStart: manifest, stale-card count, handoff pointer, one routing line for subagents.
+- UserPromptSubmit: up to 3 matching memory summaries, only above a score threshold.
+- PreToolUse: blocks destructive commands and secret reads; blocks `git push` / `gh pr create` until `check --full` passed on the current tree.
+- PostToolUse (edits): formats and lints only the edited file when a fast per-file command is configured.
+- Stop: runs `check`; on failure the agent must continue. Reminds once about deslop if changed files are not cleaned, and runs `mem check` if `memory/` changed.
+- PreCompact: tells compaction what to keep.
+
+## Subagents (installed by the subagents scope)
+
+| Name | Claude Code | Codex | Use for |
+|---|---|---|---|
+| `Explore` / `explorer` | haiku, low effort, read-only tools | small fast model, low effort | wide searches, "where is X", reading many files |
+| `test-runner` | haiku, low effort | small fast model | running tests or builds and returning only failures |
+| `reviewer` | opus, medium effort, read-only | gpt-6.2-sol, medium | diff-review / thermo review in a fresh context |
+
+Skills that delegate say so in one line per platform (`<!-- claude -->` Agent tool with the
+subagent name / `<!-- codex -->` spawn the named agent), and always allow doing the work inline when
+the subagent is not installed.
+
+## Standard flow after a change
+
+implement → tdd → deslop (`deslop files`) → `check` → thermo-nuclear-code-quality-review (when the
+feature is fully built) → diff-review → commit / PR.

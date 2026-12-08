@@ -1,92 +1,81 @@
 # Architecture
 
-Agent Arche separates deterministic context preparation from model judgment.
+Agent Arche splits work between deterministic code and model judgment. Code handles everything a
+tool can decide; skills handle the rest.
 
 ```mermaid
 flowchart TB
-    CLI[Installer] --> META[.codex/agent-arche.json]
-    CLI --> PROFILE[General Engineering or Commerce Stack]
-    CLI --> SKILLS[Selected skills only]
-    CLI --> HOOKS[Optional lean hooks]
-    CLI --> MEMORY[Optional durable memory]
-    CLI --> AGENTS[Optional custom agents]
-
-    REQUEST[User request] --> SESSION[Primary Codex thread]
-    HOOKS --> SESSION
-    SESSION --> COMPILER[Deterministic context compiler]
-    MEMORY --> COMPILER
-    COMPILER --> PACK[Budgeted context pack]
-    PACK --> SESSION
-    SKILLS --> SESSION
-    SESSION -->|full scope and divisible task| AGENTS
-    AGENTS --> RESULTS[Bounded evidence summaries]
-    RESULTS --> SESSION
+    subgraph Install
+      CLI[npx agent-arche] --> SK[skills]
+      CLI --> RT[arche runtime]
+      CLI --> CFG[settings.json / config.toml + hooks]
+      CLI --> MEM[memory/]
+      CLI --> AG[subagents]
+    end
+    subgraph Session
+      H[hooks] -->|call| RT
+      RT --> MEM
+      RT --> ST[.agent-arche/state.json + local.json]
+      M[main agent] --> SK
+      M --> AG
+    end
 ```
 
-## Design boundaries
+## Pieces
 
-- Installation is selective. Uninstalled skill descriptions cannot consume routing context.
-- SessionStart remains fixed-size and does not preload skill bodies.
-- Context filtering, ranking, aggregation, and breadcrumb harvesting happen in Node before model input.
-- Model judgment handles interpretation, implementation, review, and final synthesis.
-- Memory history grows on disk without growing startup context.
-- Multi-agent work is opt-in, capped, and used only for independent or context-noisy work.
+| Piece | Where | Role |
+|---|---|---|
+| Skill source | `skills/<name>/` | Single source; `scripts/build-skills.mjs` generates `claude/skills/` and `codex/skills/` |
+| Runtime | `runtime/arche.cjs` | Memory, checks, deslop state, every hook handler. Node built-ins only |
+| Claude config | `claude/settings.json`, `agents/`, `output-styles/` | Hooks, Concise style, 50% auto-compact, subagents |
+| Codex config | `codex/config.toml`, `hooks.json`, `agents/` | Lean defaults, hooks, subagents |
+| Project state | `.agent-arche/config.json` (committed), `state.json` (committed), `local.json` (ignored) | Check commands, deslop progress, per-worktree caches |
+| Memory | `memory/manifest.md`, `memory/cards/` | See [MEMORY.md](MEMORY.md) |
 
-## Scope composition
+## Hooks
+
+| Event | Claude Code | Codex | Does |
+|---|---|---|---|
+| SessionStart | yes | yes | Routing line, check reminder, manifest, stale-card count, handoff pointer |
+| UserPromptSubmit | yes | yes | Up to 3 memory summaries, only on a clear match |
+| PreToolUse (shell) | yes | yes | Blocks destructive commands and `.env` reads; push gate |
+| PostToolUse (edits) | yes | yes (`apply_patch`) | Per-file lint when `checks.file` is set |
+| Stop | yes | yes | Fast checks (cached), memory check, one deslop reminder |
+| PreCompact | yes | yes | What compaction must keep |
+
+Design rules for hooks:
+
+- Every hook is one Node process; the runtime exits early when a hook has nothing to do.
+- SessionStart output depends only on files in the repo, so it is identical across sessions and the
+  prompt cache holds.
+- The Stop gate runs only for sessions that changed the tree, caches results by a hash of HEAD plus
+  the working-tree diff, and gives up after three blocks so a pre-existing failure cannot trap a session.
+- The safety hook fails closed: a crash denies the command. The other hooks fail open.
+
+## Subagents
+
+Read-only helpers that keep noisy output out of the main context. Implementation always stays in the
+main thread; Orca handles parallel implementation across worktrees.
+
+| Role | Claude Code | Codex |
+|---|---|---|
+| Wide search | `Explore` (overrides the built-in, haiku, low effort) | `explorer` (gpt-6.1-terra, low) |
+| Long test/build output | `test-runner` (haiku, low) | `test-runner` (gpt-6.1-terra, low) |
+| Fresh-context review | `reviewer` (opus, medium) | `reviewer` (gpt-6.2-sol, medium) |
+
+Codex does not delegate unless told to, so the routing line is part of SessionStart and the managed
+`AGENTS.md` block. Codex subagents inherit the parent's sandbox: read-only is enforced by instructions.
+
+## Scopes
 
 ```text
-skills
-  selected skills + canonical metadata
-
-skills-hooks
-  skills + config + SessionStart + PreToolUse + context compiler
-
-skills-memory
-  skills-hooks + durable memory vault
-
-subagents (Claude Code only)
-  skills-memory + read-only usage-optimized subagents
-
-orchestration (Codex only)
-  skills-memory + orchestrate skill + project-scoped custom agents
+skills         selected skills + metadata
+skills-hooks   + runtime, hooks, Concise replies, .agent-arche/
+skills-memory  + memory/
+subagents      + subagents
 ```
 
-Codex metadata uses `.codex/agent-arche.json`, and skills remain in `.agents/skills/`, the Codex-compatible shared skill location.
+## Contract for skills
 
-Claude Code installs under `.claude/`: `settings.json` replaces `config.toml` and `hooks.json`, and Commerce MCP servers go to `.mcp.json`. Skills come from `claude/skills/`, a Claude-native copy of `codex/skills/`: Claude paths and tool names, `${CLAUDE_SKILL_DIR}` for bundled scripts, and Claude Code frontmatter (`disable-model-invocation`, `argument-hint`, read-only `allowed-tools`). A skill change must be made in both folders. Claude delegates to subagents natively, so instead of an orchestrator it gets read-only subagents on cheaper models. They exist to keep noisy output out of the main context, not to parallelize implementation.
-
-## Skill selection profiles
-
-The installer combines four inputs into checkbox defaults:
-
-```text
-setup profile + installation scope + project type + project stage -> recommended skills
-```
-
-- Every scope starts with the focused engineering core.
-- Commerce Stack adds its Klaviyo, Shopify, Django, and cross-system workflows.
-- Full orchestration also checks planning and architecture skills used by complex delegated work.
-- Project type selects the relevant frontend/backend domain workflows.
-- Project stage adds `project-startup` only for greenfield projects.
-- The user can still select or deselect every recommendation before installation.
-
-Every checkbox remains editable. Explicit `--select-skills` input replaces the recommendations for the selected setup profile, while `--yes` accepts them. Full orchestration adds its non-selectable `orchestrate` routing skill after selection.
-
-Agent Arche-authored skills include `agents/openai.yaml` for UI presentation. That optional file stays short and does not replace the `SKILL.md` name and description used for progressive-disclosure routing. Vendored official skills retain their upstream structure.
-
-## Context budgets
-
-The compiler defaults to an estimated 1,200-token retrieval budget, at most six results, and a maximum configurable budget of 8,000 tokens. Ranking favors exact task phrases, file/path matches, titles, metadata, and explicit path hints. The agent may read primary source after retrieval when the task requires deeper evidence.
-
-The compiler is a retrieval aid, not a truth oracle. Source code, tests, current configuration, and live behavior remain authoritative.
-
-## Token and quality controls
-
-- Only installed skill names, descriptions, and paths enter initial skill discovery.
-- Skill bodies stay below 500 lines; longer detail is routed into conditional references.
-- Long references expose an early contents map so the agent can load the right section.
-- Deterministic indexing, ranking, filtering, and reduction run outside model context.
-- Session history, reviews, archives, and `_MOC.md` remain cold by default.
-- Full orchestration is explicit, capped, and reserved for work that divides cleanly.
-
-These controls follow the [official skill progressive-disclosure guidance](https://learn.chatgpt.com/docs/build-skills), [Codex subagent guidance](https://learn.chatgpt.com/docs/agent-configuration/subagents), and [OpenAI lean-prompt guidance](https://developers.openai.com/api/docs/guides/latest-model).
+[HARNESS-CONTRACT.md](HARNESS-CONTRACT.md) lists what a skill may rely on. Skills always work without
+the runtime; they fall back to plain git commands.

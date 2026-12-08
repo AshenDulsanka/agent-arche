@@ -1,7 +1,7 @@
 {
   "name": "agent-arche",
-  "version": "1.4.2",
-  "description": "Selective Claude Code and Codex skills, lean hooks, indexed memory, and optional multi-agent orchestration",
+  "version": "2.0.0",
+  "description": "Lean skills, hooks, git-reviewed memory and cheap subagents for Claude Code and Codex, tuned for the Orca ADE",
   "keywords": [
     "claude",
     "claude-code",
@@ -9,12 +9,9 @@
     "skills",
     "hooks",
     "memory",
-    "orchestration",
     "subagents",
-    "shopify",
-    "klaviyo",
-    "django",
-    "commerce"
+    "orca",
+    "agent-harness"
   ],
   "homepage": "https://github.com/AshenDulsanka/agent-arche#readme",
   "repository": {
@@ -30,9 +27,11 @@
     "agent-arche": "dist/cli.js"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json --noEmit",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "check": "npm run typecheck",
+    "test": "node --test test/ && tsx --test test/selector.test.ts",
+    "skills:build": "node scripts/build-skills.mjs",
+    "skills:check": "node scripts/build-skills.mjs --check",
+    "check": "npm run typecheck && npm run skills:check && npm test",
     "start": "tsx bin/cli.ts",
     "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
     "build:dist": "tsc -p tsconfig.build.json",
@@ -41,16 +40,17 @@
   "files": [
     "claude/",
     "codex/",
-    "context/",
+    "runtime/",
+    "project/",
     "memory/",
-    "commerce/",
     "docs/",
     "licenses/",
+    "THIRD_PARTY_LICENSES.md",
     "NOTICE.md",
     "dist/"
   ],
   "engines": {
-    "node": ">=18"
+    "node": ">=20"
   },
   "dependencies": {
     "@clack/prompts": "^1.2.0",

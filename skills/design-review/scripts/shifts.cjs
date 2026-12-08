@@ -125,10 +125,21 @@ function cls(shifts) {
   return Number(best.toFixed(4));
 }
 
-// Signed-in session file: config.storageState, else a per-project file in the OS temp dir.
+// Signed-in session file: config.storageState, else a file in the OS temp dir keyed by this
+// checkout's absolute path and the site's origin, so other checkouts and sites never share it.
 function stateFile(config) {
   if (config.storageState) return path.resolve(config.storageState);
-  return path.join(require("os").tmpdir(), `shifts-auth-${path.basename(process.cwd())}.json`);
+  const key = require("crypto").createHash("sha256")
+    .update(`${path.resolve(process.cwd())}\0${new URL(config.baseURL).origin}`).digest("hex").slice(0, 16);
+  return path.join(require("os").tmpdir(), `shifts-auth-${key}.json`);
+}
+
+// The session to measure with. A configured file must exist; the default one is optional.
+function sessionFor(config) {
+  const file = stateFile(config);
+  if (fs.existsSync(file)) return file;
+  if (config.storageState) throw new Error(`storageState ${file} does not exist: run "node shifts.cjs login <config>" first`);
+  return undefined;
 }
 
 async function measure(browser, config, { name, route, steps }, [widthName, [width, height]], dir) {
@@ -137,7 +148,7 @@ async function measure(browser, config, { name, route, steps }, [widthName, [wid
     viewport: { width, height },
     isMobile: mobile,
     hasTouch: mobile,
-    storageState: fs.existsSync(stateFile(config)) ? stateFile(config) : undefined,
+    storageState: sessionFor(config),
     recordVideo: { dir: path.join(dir, ".tmp"), size: { width, height } },
   });
   const page = await ctx.newPage();
@@ -276,7 +287,11 @@ function compare(beforeLabel, afterLabel) {
   }
 }
 
-const [cmd, a, b] = process.argv.slice(2);
-const usage = "usage: node shifts.cjs run <config> <label> | compare <before> <after> | login <config>";
-(cmd === "run" ? run(a, b) : cmd === "compare" ? Promise.resolve(compare(a, b)) : cmd === "login" ? login(a) : Promise.reject(new Error(usage)))
-  .catch((e) => { console.error(e.message); process.exit(1); });
+if (require.main === module) {
+  const [cmd, a, b] = process.argv.slice(2);
+  const usage = "usage: node shifts.cjs run <config> <label> | compare <before> <after> | login <config>";
+  (cmd === "run" ? run(a, b) : cmd === "compare" ? Promise.resolve(compare(a, b)) : cmd === "login" ? login(a) : Promise.reject(new Error(usage)))
+    .catch((e) => { console.error(e.message); process.exit(1); });
+}
+
+module.exports = { stateFile, sessionFor };

@@ -157,11 +157,26 @@ test('push gate: needs a clean tree and a full pass on this exact commit', () =>
   assert.strictEqual(decision(), 'deny', 'a pass on a dirty tree does not count for HEAD');
   r.sh('commit', '-qam', 'fix');
   r.write('src/auth/extra.ts', 'export const b = 2;\n');
-  assert.strictEqual(r.run(['check', '--full']).code, 0);
+  const withUntracked = r.run(['check', '--full']);
+  assert.strictEqual(withUntracked.code, 0);
+  assert.match(withUntracked.out + withUntracked.err, /Not counted for push/);
   assert.strictEqual(decision(), 'deny', 'a pass with an untracked source file does not count for HEAD');
   fs.rmSync(path.join(r.dir, 'src', 'auth', 'extra.ts'));
   assert.strictEqual(r.run(['check', '--full']).code, 0);
-  assert.strictEqual(decision(), undefined, 'a pass on the clean commit counts');
+  assert.strictEqual(decision(), 'deny', 'leftover output of an earlier run (report.xml) is untracked too');
+  fs.rmSync(path.join(r.dir, 'report.xml'));
+  r.write('.gitignore', '.agent-arche/local.json\nreport.xml\n');
+  r.sh('commit', '-qam', 'ignore report');
+  assert.strictEqual(r.run(['check', '--full']).code, 0);
+  assert.strictEqual(decision(), undefined, 'a pass on the clean commit counts; ignored output is fine');
+  // A check that deletes an untracked file: its pass is cached for the clean tree but not stamped.
+  r.write('.agent-arche/config.json', JSON.stringify({ checks: { fast: 'node -e "process.exit(0)"', full: 'node -e "require(\'fs\').rmSync(\'scratch.txt\', { force: true })"' } }));
+  r.sh('add', '-A'); r.sh('commit', '-qm', 'cleanup check');
+  r.write('scratch.txt', 'x');
+  assert.strictEqual(r.run(['check', '--full']).code, 0);
+  assert.strictEqual(decision(), 'deny', 'scratch.txt existed before the run');
+  assert.strictEqual(r.run(['check', '--full']).code, 0);
+  assert.strictEqual(decision(), undefined, 'a cached pass without a stamp reruns once the tree qualifies');
 });
 
 test('stop gate: skips untouched sessions, blocks failing checks, resets after a pass', () => {

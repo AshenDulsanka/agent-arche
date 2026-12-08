@@ -22,3 +22,26 @@ test('skill files have no trailing whitespace', () => {
   }
   assert.deepStrictEqual(bad, []);
 });
+
+test('shifts.cjs: default session file is per checkout path and site; explicit files must exist', () => {
+  const { stateFile, sessionFor } = require('../skills/design-review/scripts/shifts.cjs');
+  const os = require('node:os');
+  const cwd = process.cwd();
+  const a = fs.mkdtempSync(path.join(os.tmpdir(), 'a-')), b = fs.mkdtempSync(path.join(os.tmpdir(), 'b-'));
+  fs.mkdirSync(path.join(a, 'app')); fs.mkdirSync(path.join(b, 'app'));
+  try {
+    const site = { baseURL: 'http://localhost:3000' };
+    process.chdir(path.join(a, 'app'));
+    const inA = stateFile(site);
+    const otherSite = stateFile({ baseURL: 'http://localhost:4000' });
+    process.chdir(path.join(b, 'app'));
+    const inB = stateFile(site);
+    assert.notStrictEqual(inA, inB, 'same-named checkouts get different files');
+    assert.notStrictEqual(inA, otherSite, 'different sites get different files');
+    assert.ok(!inA.startsWith(a), 'default file is outside the checkout');
+    assert.strictEqual(sessionFor(site), undefined, 'missing default session: anonymous run');
+    assert.throws(() => sessionFor({ ...site, storageState: 'missing.json' }), /does not exist/);
+  } finally {
+    process.chdir(cwd);
+  }
+});

@@ -1,17 +1,21 @@
+# agent-arche: project Codex config. Token-lean defaults; edit freely.
 approval_policy = "on-request"
 sandbox_mode = "workspace-write"
-web_search = "live"
-project_doc_fallback_filenames = ["AGENTS.md"]
-model_auto_compact_token_limit = 120000
-model_auto_compact_token_limit_scope = "total"
+web_search = "cached"
+model_verbosity = "low"
+model_reasoning_summary = "concise"
+tool_output_token_limit = 6000
+# Compact when the conversation reaches half of the model's context window.
+model_post_turn_compact_threshold_percent = 50
 
-[features]
-# Hooks are enabled by default in Codex; keep this explicit for portable installs.
-hooks = true
+[agents]
+max_concurrent_threads_per_session = 3
+default_subagent_reasoning_effort = "low"
 
-# Optional MCP servers
-# Flip `enabled` to true for the servers you want to use in this project.
+[tools.web_search]
+context_size = "low"
 
+# Optional MCP servers, off by default. Each enabled server adds tool schemas to every request.
 [mcp_servers.context7]
 command = "npx"
 args = ["-y", "@upstash/context7-mcp"]
@@ -28,8 +32,4 @@ tool_timeout_sec = 60
 [mcp_servers.github]
 url = "https://api.githubcopilot.com/mcp/"
 bearer_token_env_var = "GITHUB_PAT_TOKEN"
-enabled = false
-
-[mcp_servers.openaiDeveloperDocs]
-url = "https://developers.openai.com/mcp"
 enabled = false

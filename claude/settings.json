@@ -1,28 +1,34 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "outputStyle": "Concise",
+  "autoMemoryEnabled": false,
+  "bashOutputMaxChars": 15000,
   "env": {
-    "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "450000",
-    "BASH_MAX_OUTPUT_LENGTH": "15000",
+    "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "50",
     "MAX_MCP_OUTPUT_TOKENS": "12000"
   },
   "permissions": {
     "deny": [
-      "Read(./.env)",
-      "Read(./.env.local)",
-      "Read(./.env.*.local)",
-      "Read(./.env.production)"
+      "Read(**/.env)",
+      "Read(**/.env.local)",
+      "Read(**/.env.*.local)",
+      "Read(**/.env.production)",
+      "Read(**/.env.development)"
     ]
   },
   "hooks": {
     "SessionStart": [
       {
-        "matcher": "startup|resume|clear|compact",
+        "matcher": "startup|clear|compact",
         "hooks": [
-          {
-            "type": "command",
-            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/session-start.cjs\"",
-            "timeout": 10
-          }
+          { "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/.claude/arche/arche.cjs\" hook session-start", "timeout": 10 }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          { "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/.claude/arche/arche.cjs\" hook prompt", "timeout": 5 }
         ]
       }
     ],
@@ -30,11 +36,29 @@
       {
         "matcher": "Bash|PowerShell",
         "hooks": [
-          {
-            "type": "command",
-            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/pre-tool-safety.cjs\"",
-            "timeout": 5
-          }
+          { "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/.claude/arche/arche.cjs\" hook pre-tool", "timeout": 10, "onFailure": "block" }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          { "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/.claude/arche/arche.cjs\" hook post-edit", "timeout": 120 }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          { "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/.claude/arche/arche.cjs\" hook stop", "timeout": 900, "statusMessage": "Running project checks" }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          { "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/.claude/arche/arche.cjs\" hook pre-compact", "timeout": 5 }
         ]
       }
     ]

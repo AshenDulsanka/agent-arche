@@ -43,7 +43,8 @@ use the Agent tool with `subagent_type: "reviewer"` when that subagent is instal
 <!-- codex -->
 spawn the `reviewer` agent when it is installed.
 <!-- /codex -->
-Give it the range, the requirement (issue, spec or user request) and this file's path, and tell it
+Give it the range, the requirement (issue, spec or user request) and the path
+`{{SKILLS_DIR}}/diff-review/SKILL.md`, and tell it
 to follow this skill and return the report. Otherwise do the review yourself. Either way, check its
 findings against the critical rules before passing them on.
 

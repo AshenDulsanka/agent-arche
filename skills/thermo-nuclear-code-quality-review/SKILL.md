@@ -30,7 +30,8 @@ When the `reviewer` subagent is installed, use the Agent tool with `subagent_typ
 <!-- codex -->
 When the `reviewer` agent is installed, spawn it.
 <!-- /codex -->
-Give it the range and the path of this file and its `references/rubric.md`, and tell it to follow
+Give it the range and the paths `{{SKILLS_DIR}}/thermo-nuclear-code-quality-review/SKILL.md` and
+`references/rubric.md` next to it, and tell it to follow
 them and return the report. Otherwise review it yourself. For a large diff, gather changed-file
 contents with a read-only search subagent first
 <!-- claude -->

@@ -146,7 +146,7 @@ export const RENAMED_SKILLS: Readonly<Record<string, string>> = {
   "grill-with-docs": "grilling",
 };
 
-// Folders v1 installed that v2 no longer ships; update removes them.
+// Folders versions before 1.5.0 installed that are no longer shipped; update removes them.
 export const RETIRED_SKILLS = [
   "caveman", "orchestrate", "grill-with-docs", "code-review", "security-review",
   "commerce-integration-debugging", "django-commerce-backend",

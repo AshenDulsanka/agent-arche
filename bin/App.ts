@@ -59,6 +59,13 @@ export interface AppOptions {
   selectedSkills?: readonly string[];
 }
 
+// Compares major.minor.patch; pre-release suffixes are ignored.
+function olderThan(version: string, than: string): boolean {
+  const [a, b] = [version, than].map((v) => v.split(/[.-]/).slice(0, 3).map((n) => Number(n) || 0));
+  for (let i = 0; i < 3; i += 1) if ((a?.[i] ?? 0) !== (b?.[i] ?? 0)) return (a?.[i] ?? 0) < (b?.[i] ?? 0);
+  return false;
+}
+
 function stopOnCancel(value: unknown): value is symbol {
   if (!isCancel(value)) return false;
   cancel("No files were changed.");
@@ -240,12 +247,7 @@ async function resolveUpdate(cwd: string, requestedPlatform?: Platform, yes = fa
   }
   log.step(`Updating v${detected.meta.version} → v${current}`);
   const latest = await fetchNpmLatestVersion();
-  const newer = (a: string, b: string): boolean => {
-    const [x, y] = [a, b].map((v) => v.split(/[.-]/).slice(0, 3).map(Number));
-    for (let i = 0; i < 3; i += 1) if ((x?.[i] ?? 0) !== (y?.[i] ?? 0)) return (x?.[i] ?? 0) > (y?.[i] ?? 0);
-    return false;
-  };
-  if (latest && newer(latest, current)) log.warn(`v${latest} is on npm; run npx agent-arche@latest update for it.`);
+  if (latest && olderThan(current, latest)) log.warn(`v${latest} is on npm; run npx agent-arche@latest update for it.`);
   return detected.meta;
 }
 
@@ -414,8 +416,9 @@ export async function runApp({
   if (!selectedSkills || selectedSkills.length === 0) return 0;
 
   const existing = readMeta(path.join(cwd, platform === "claude" ? ".claude" : ".codex"));
-  const fromV1 = Boolean(existing && Number(existing.version.split(".")[0]) < 2);
-  const plan = getPlan(platform, cwd, scope, selectedSkills, fromV1);
+  // Installs older than 1.5.0 used the previous layout (orchestration, context compiler, commerce).
+  const fromLegacy = Boolean(existing && olderThan(existing.version, "1.5.0"));
+  const plan = getPlan(platform, cwd, scope, selectedSkills, fromLegacy);
   if (
     existing
     && existing.platform === platform
@@ -452,7 +455,7 @@ export async function runApp({
   if (result.missing.length > 0) log.warn(`Skipped missing sources: ${result.missing.join(", ")}`);
   if (!result.hash) log.warn("Package integrity could not be fetched (offline or unpublished).");
 
-  const removed = [...(fromV1 ? removeRetiredSkills(cwd, platform) : []), ...removedLegacy];
+  const removed = [...(fromLegacy ? removeRetiredSkills(cwd, platform) : []), ...removedLegacy];
   if (removed.length > 0) log.info(`Removed files from earlier versions: ${removed.join(", ")}`);
   if (fs.existsSync(path.join(cwd, "memory", "decisions")) || fs.existsSync(path.join(cwd, "memory", "learnings"))) {
     log.info(`Old memory layout found. Run: node .${platform}/arche/arche.cjs mem migrate`);

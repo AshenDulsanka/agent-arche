@@ -127,7 +127,7 @@ export async function skillMultiselect({
   return new Promise((resolve) => {
     // The frame is the list plus FRAME_LINES fixed lines and the trailing newline. It must fit in
     // the terminal: if it is taller, the terminal scrolls, the cursor-up redraw cannot reach the
-    // first line, and the header disappears (the v1 bug).
+    // first line, and the header disappears (the bug before 1.5.0).
     const FRAME_LINES = 10;
     const viewportSizeFor = (): number => Math.max(3, Math.min(maxVisible, (process.stdout.rows || 24) - FRAME_LINES - 1));
     const selected = new Set(initialSelected);

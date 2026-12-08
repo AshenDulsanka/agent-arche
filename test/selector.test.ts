@@ -1,5 +1,5 @@
 // Renders the skill selector at several terminal sizes and checks the frame always fits, so the
-// redraw can return to the first line (the v1 "top of the CLI disappears" bug).
+// redraw can return to the first line ("top of the CLI disappears", fixed in 1.5.0).
 import test from "node:test";
 import assert from "node:assert";
 import { stripVTControlCharacters } from "node:util";

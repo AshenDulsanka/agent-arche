@@ -2,10 +2,10 @@
 
 ## Why this design
 
-Research for v2 compared native agent memory, MCP knowledge graphs, Graphiti/Mem0-style services,
+Research for 1.5 compared native agent memory, MCP knowledge graphs, Graphiti/Mem0-style services,
 vector retrieval and repo maps. For coding agents, plain keyword search over small structured notes
 matched or beat embeddings at a fraction of the cost, and it needs no service, model or network.
-The weak points of note-based memory are staleness and bloat, so v2 enforces both in code.
+The weak points of note-based memory are staleness and bloat, so 1.5 enforces both in code.
 
 ## Layout
 
@@ -52,8 +52,8 @@ Write a card only for a decision, constraint, reusable pattern or recurring gotc
 show. `mem add` refuses near-duplicates of an active card (update that card instead) and refuses new
 cards past the limit (supersede or delete first).
 
-## Upgrading from v1
+## Upgrading from 1.4 or earlier
 
-v1 vault folders (`decisions/`, `patterns/`, `learnings/`, `features/`) are not read. Run
+Pre-1.5 vault folders (`decisions/`, `patterns/`, `learnings/`, `features/`) are not read. Run
 `arche mem migrate` to move their cards into `memory/cards/`, then `arche mem check`. `sessions/`,
 `reviews/` and `_MOC.md` are no longer used; git history and PRs cover them.

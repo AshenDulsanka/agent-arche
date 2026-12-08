@@ -234,7 +234,7 @@ export function readMeta(dir: string): InstallMeta | null {
     if (typeof data.version !== "string") {
       return null;
     }
-    // v1 "orchestration" (Codex) maps to the subagents scope.
+    // "orchestration" (Codex, before 1.5.0) maps to the subagents scope.
     const rawScope = data.scope as string | undefined;
     const scope: InstallScope = rawScope === "orchestration"
       ? "subagents"

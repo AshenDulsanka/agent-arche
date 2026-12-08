@@ -366,7 +366,7 @@ function memCheck() {
   return { errors, warnings };
 }
 
-// Moves cards from the v1 vault folders into memory/cards/.
+// Moves cards from the pre-1.5 vault folders into memory/cards/.
 function memMigrate() {
   const moved = [];
   for (const dir of ['decisions', 'patterns', 'learnings', 'features']) {
@@ -834,7 +834,7 @@ const HELP = `agent-arche runtime
   mem add <kind> "<summary>" [--paths globs] [--tags t] [--force]
   mem verify <ID>                    mark a card re-checked at HEAD
   mem check                          validate cards
-  mem migrate                        move v1 vault cards into memory/cards/
+  mem migrate                        move pre-1.5 vault cards into memory/cards/
   check [--full]                     run configured project checks; prints failures only
   changed                            files changed on this branch
   deslop status | files | mark <dir>|--done|--changed

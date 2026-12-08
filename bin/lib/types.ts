@@ -1,4 +1,4 @@
-import type { InstallScope, Platform, SetupProfile } from "./constants.js";
+import type { InstallScope, Platform } from "./constants.js";
 
 // Applied to Markdown files only; other files are copied byte-for-byte.
 export type ContentTransform = (content: string, srcPath: string) => string;
@@ -36,6 +36,10 @@ export interface InstallPlan {
   steps: PlanStep[];
   nextSteps: readonly string[];
   selectedSkills: readonly string[];
+  // Paths from earlier versions that this install replaces and removes.
+  legacyPaths: readonly string[];
+  // Codex: write the managed agent-arche block into AGENTS.md.
+  agentsMdBlock?: boolean;
 }
 
 export interface InstallMeta {
@@ -44,7 +48,6 @@ export interface InstallMeta {
   source: string;
   sourceType: string;
   scope: InstallScope;
-  profile: SetupProfile;
   platform: Platform;
   hash: string | null;
   selectedSkills: string[];

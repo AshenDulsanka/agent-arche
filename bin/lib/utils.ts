@@ -3,14 +3,12 @@ import path from "path";
 import https from "https";
 import { fileURLToPath } from "url";
 import {
+  ALL_SKILLS,
   INSTALL_SCOPE_META,
   META_FILE,
-  SETUP_PROFILE_META,
   migrateSkillNames,
-  selectableSkillsForProfile,
   type InstallScope,
   type Platform,
-  type SetupProfile,
 } from "./constants.js";
 import type {
   ContentTransform,
@@ -29,7 +27,7 @@ export const PACKAGE_ROOT = path.join(__dirname, "../..");
 const NPM_REGISTRY_HOST = "registry.npmjs.org";
 const NPM_PACKAGE_NAME = "agent-arche";
 const SEMVER_LIKE = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
-const ALLOWED_DEST_DIRS = new Set([".codex", ".agents", ".claude", ".mcp.json", "memory"]);
+const ALLOWED_DEST_DIRS = new Set([".codex", ".agents", ".claude", ".agent-arche", "memory", "AGENTS.md"]);
 
 function isSubPath(parent: string, target: string): boolean {
   const rel = path.relative(parent, target);
@@ -146,6 +144,32 @@ function mergeJson(base: JsonValue | undefined, incoming: JsonValue): JsonValue 
   return incoming;
 }
 
+// Hook groups and env values that earlier agent-arche versions wrote; dropped before merging so an
+// update replaces them instead of leaving dead hooks behind. User hooks are kept.
+const MANAGED_HOOK = /\.claude[\\/](?:hooks[\\/](?:session-start|pre-tool-safety)\.cjs|arche[\\/]arche\.cjs)/;
+const MANAGED_ENV: Record<string, string> = { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "450000", BASH_MAX_OUTPUT_LENGTH: "15000" };
+
+function stripManaged(value: JsonValue | undefined): JsonValue | undefined {
+  if (!isJsonObject(value)) return value;
+  const out: { [key: string]: JsonValue } = { ...value };
+  if (isJsonObject(out.hooks)) {
+    const hooks: { [key: string]: JsonValue } = {};
+    for (const [event, groups] of Object.entries(out.hooks)) {
+      if (!Array.isArray(groups)) { hooks[event] = groups; continue; }
+      const kept = groups.filter((group) => !(isJsonObject(group) && Array.isArray(group.hooks)
+        && group.hooks.some((hook) => isJsonObject(hook) && MANAGED_HOOK.test(String(hook.command)))));
+      if (kept.length) hooks[event] = kept;
+    }
+    out.hooks = hooks;
+  }
+  if (isJsonObject(out.env)) {
+    const env = { ...out.env };
+    for (const [key, managed] of Object.entries(MANAGED_ENV)) if (env[key] === managed) delete env[key];
+    out.env = env;
+  }
+  return out;
+}
+
 // Returns false when the destination exists but is not valid JSON; it is left untouched.
 export function mergeJsonFile(src: string, dest: string): boolean {
   const incoming = JSON.parse(fs.readFileSync(src, "utf8")) as JsonValue;
@@ -158,38 +182,39 @@ export function mergeJsonFile(src: string, dest: string): boolean {
     }
   }
   fs.mkdirSync(path.dirname(dest), { recursive: true });
-  fs.writeFileSync(dest, `${JSON.stringify(mergeJson(existing, incoming), null, 2)}\n`);
+  fs.writeFileSync(dest, `${JSON.stringify(mergeJson(stripManaged(existing), incoming), null, 2)}\n`);
   return true;
 }
-export interface LegacyMemoryMigrationResult {
-  from: string;
-  count: number;
+
+// Removes files and folders an earlier version installed and this one replaces.
+export function removeLegacyPaths(cwd: string, rels: readonly string[]): string[] {
+  return rels.filter((rel) => {
+    const target = path.join(cwd, rel);
+    if (!isAllowedInstallPath(cwd, target) || !fs.existsSync(target)) return false;
+    fs.rmSync(target, { recursive: true, force: true });
+    return true;
+  });
 }
 
-export function migrateLegacyMemoryVault(
-  cwd: string,
-  destDir: string,
-  legacyMemoryDirs: readonly string[]
-): LegacyMemoryMigrationResult | null {
-  if (fs.existsSync(destDir)) {
-    return null;
+const AGENTS_BLOCK_START = "<!-- agent-arche:start -->";
+const AGENTS_BLOCK_END = "<!-- agent-arche:end -->";
+
+// Inserts or replaces the managed block in AGENTS.md, leaving the rest of the file alone.
+export function upsertManagedBlock(file: string, body: string): "created" | "updated" | "unchanged" {
+  const block = `${AGENTS_BLOCK_START}\n${body.trim()}\n${AGENTS_BLOCK_END}`;
+  if (!fs.existsSync(file)) {
+    fs.writeFileSync(file, `${block}\n`);
+    return "created";
   }
-
-  for (const legacyDir of legacyMemoryDirs) {
-    const sourceDir = path.join(cwd, legacyDir);
-    if (!fs.existsSync(sourceDir)) {
-      continue;
-    }
-
-    fs.mkdirSync(path.dirname(destDir), { recursive: true });
-    fs.renameSync(sourceDir, destDir);
-    return {
-      from: legacyDir.replace(/\\/g, "/"),
-      count: countDir(destDir),
-    };
-  }
-
-  return null;
+  const text = fs.readFileSync(file, "utf8");
+  const start = text.indexOf(AGENTS_BLOCK_START);
+  const end = text.indexOf(AGENTS_BLOCK_END);
+  const next = start >= 0 && end > start
+    ? `${text.slice(0, start)}${block}${text.slice(end + AGENTS_BLOCK_END.length)}`
+    : `${text.replace(/\s*$/, "")}\n\n${block}\n`;
+  if (next === text) return "unchanged";
+  fs.writeFileSync(file, next);
+  return "updated";
 }
 
 // ─── JSON helpers ─────────────────────────────────────────────────────────────
@@ -208,24 +233,20 @@ export function readMeta(dir: string): InstallMeta | null {
     if (typeof data.version !== "string") {
       return null;
     }
+    // v1 "orchestration" (Codex) maps to the subagents scope.
     const rawScope = data.scope as string | undefined;
-    const scope: InstallScope = rawScope && rawScope in INSTALL_SCOPE_META
-      ? rawScope as InstallScope
-      : "skills-memory";
-    const rawProfile = data.profile as string | undefined;
-    const profile: SetupProfile = rawProfile && rawProfile in SETUP_PROFILE_META
-      ? rawProfile as SetupProfile
-      : "general";
+    const scope: InstallScope = rawScope === "orchestration"
+      ? "subagents"
+      : rawScope && rawScope in INSTALL_SCOPE_META ? rawScope as InstallScope : "skills-memory";
     const selectedSkills = Array.isArray(data.selectedSkills)
       ? migrateSkillNames(data.selectedSkills.filter((skill): skill is string => typeof skill === "string"))
-      : selectableSkillsForProfile(profile);
+      : [...ALL_SKILLS];
     return {
       version: data.version,
       installedAt: typeof data.installedAt === "string" ? data.installedAt : "Unknown",
       source: typeof data.source === "string" ? data.source : "Unknown",
       sourceType: typeof data.sourceType === "string" ? data.sourceType : "Unknown",
       scope,
-      profile,
       platform: data.platform === "claude" ? "claude" : "codex",
       hash: typeof data.hash === "string" ? data.hash : null,
       selectedSkills,

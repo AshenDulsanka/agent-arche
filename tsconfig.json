@@ -10,6 +10,6 @@
     "noEmitOnError": true,
     "skipLibCheck": true
   },
-  "include": ["bin/**/*.ts"],
+  "include": ["bin/**/*.ts", "test/**/*.ts"],
   "exclude": ["node_modules"]
 }

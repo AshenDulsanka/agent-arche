@@ -3,7 +3,7 @@ export const META_FILE = "agent-arche.json";
 export const PLATFORM_META = {
   claude: {
     label: "Claude Code",
-    summary: "Installs into .claude/ with token-lean settings and optional usage-optimized subagents.",
+    summary: "Installs into .claude/ with lean settings, hooks, and cheap subagents.",
   },
   codex: {
     label: "Codex",
@@ -13,255 +13,147 @@ export const PLATFORM_META = {
 
 export type Platform = keyof typeof PLATFORM_META;
 
-export const SETUP_PROFILE_META = {
-  general: {
-    label: "General Engineering",
-    summary: "The current technology-agnostic engineering setup.",
-  },
-  commerce: {
-    label: "Commerce Stack",
-    summary: "Shopify + Klaviyo + Django skills, integrations, and specialists.",
-  },
-} as const;
-
-export type SetupProfile = keyof typeof SETUP_PROFILE_META;
-
 export const INSTALL_SCOPE_META = {
   skills: {
     label: "Skills only",
-    summary: "Selected skills only. Lowest runtime overhead.",
-    details: [
-      "No hooks, context compiler, memory, or subagents",
-      "Best when the project already has its own agent setup",
-    ],
+    summary: "Selected skills only. No hooks, memory, or subagents.",
   },
   "skills-hooks": {
     label: "Skills + hooks",
-    summary: "Selected skills, lean safety hooks, and deterministic context tools.",
-    details: [
-      "No project memory and no automatic subagent orchestration",
-      "Good for established projects that want lightweight guardrails",
-    ],
+    summary: "Adds safety, check gates, deslop tracking, and the runtime.",
   },
   "skills-memory": {
     label: "Skills + hooks + memory (Recommended)",
-    summary: "Adds indexed durable memory without reading the full vault.",
-    details: [
-      "Context compiler retrieves only task-relevant memory cards",
-      "Routine work does not create memory notes",
-    ],
-  },
-  orchestration: {
-    label: "Full orchestration (High usage)",
-    summary: "Orchestrator and specialized subagents. Costs substantially more usage.",
-    details: [
-      "Includes selected skills, hooks, indexed memory, and custom agents",
-      "Each subagent performs separate model and tool work, increasing token usage",
-    ],
+    summary: "Adds git-reviewed project memory with expiry and automatic recall.",
   },
   subagents: {
-    label: "Skills + hooks + memory + usage-optimized subagents",
-    summary: "Adds cheap read-only subagents that keep noisy search, test, and MCP output out of the main context.",
-    details: [
-      "Exploration and test runs use a smaller model; implementation stays in the main thread",
-      "Claude delegates only when it saves main-context tokens",
-    ],
+    label: "Everything + cheap subagents",
+    summary: "Adds explore, test-runner, and reviewer subagents that keep noisy output out of context.",
   },
 } as const;
 
 export type InstallScope = keyof typeof INSTALL_SCOPE_META;
+export const INSTALL_SCOPES = Object.keys(INSTALL_SCOPE_META) as InstallScope[];
 
-// Codex coordinates through an orchestrator agent; Claude Code delegates natively,
-// so it gets lean subagents instead of a full orchestration layer.
-export const PLATFORM_SCOPES = {
-  claude: ["skills", "skills-hooks", "skills-memory", "subagents"],
-  codex: ["skills", "skills-hooks", "skills-memory", "orchestration"],
-} as const satisfies Record<Platform, readonly InstallScope[]>;
-
-export function scopeSupported(platform: Platform, scope: InstallScope): boolean {
-  return (PLATFORM_SCOPES[platform] as readonly InstallScope[]).includes(scope);
+export function scopeHasHooks(scope: InstallScope): boolean {
+  return scope !== "skills";
 }
 
-// Scopes that install the indexed memory vault.
 export function scopeHasMemory(scope: InstallScope): boolean {
-  return scope === "skills-memory" || scope === "orchestration" || scope === "subagents";
+  return scope === "skills-memory" || scope === "subagents";
 }
 
-const GENERAL_SKILL_GROUPS = {
-  "Core engineering": [
-    { value: "implement", label: "Implement", hint: "code changes end to end" },
-    { value: "diagnosing-bugs", label: "Diagnosing bugs", hint: "root-cause workflow" },
-    { value: "tdd", label: "TDD", hint: "behavior-first tests" },
-    { value: "code-review", label: "Code review", hint: "correctness and spec gate" },
-    { value: "karpathy-guidelines", label: "Karpathy guidelines", hint: "surgical coding guardrails" },
-  ],
-  "Security and backend": [
-    { value: "security-audit", label: "Security audit", hint: "trust-boundary changes" },
-    { value: "postgres-patterns", label: "PostgreSQL patterns", hint: "Postgres-specific work" },
-  ],
-  "Frontend and growth": [
-    { value: "design", label: "Design", hint: "UI, UX, motion, and audits" },
-    { value: "seo", label: "SEO", hint: "crawlability and search performance" },
-  ],
-  "Planning and architecture": [
-    { value: "project-startup", label: "Project startup", hint: "new or unconfigured projects only" },
-    { value: "to-spec", label: "Conversation to spec", hint: "synthesize an approved spec" },
-    { value: "to-tickets", label: "Spec to tickets", hint: "split work into vertical tickets" },
-    { value: "grill-with-docs", label: "Grill with docs", hint: "pressure-test plans" },
-    { value: "codebase-design", label: "Codebase design", hint: "deep modules and seams" },
-    { value: "improve-codebase-architecture", label: "Architecture review", hint: "find high-leverage improvements" },
-  ],
-  "Delivery and communication": [
-    { value: "git", label: "Git", hint: "branches, commits, and PRs" },
-    { value: "handoff", label: "Handoff", hint: "compact continuation context" },
-    { value: "caveman", label: "Caveman", hint: "explicit terse response mode" },
-  ],
-} as const;
-
-const COMMERCE_SKILL_GROUPS = {
-  ...GENERAL_SKILL_GROUPS,
-  "Klaviyo and commerce operations": [
-    { value: "klaviyo-operations", label: "Klaviyo operations", hint: "flows, profiles, events, and account diagnostics" },
-    { value: "klaviyo-product-recommendations", label: "Klaviyo product recommendations", hint: "email, feed, catalog, and NBP troubleshooting" },
-    { value: "klaviyo-customer-agent", label: "Klaviyo Customer Agent", hint: "skills, tools, guidance, and shopper support" },
-    { value: "commerce-integration-debugging", label: "Commerce integration debugging", hint: "trace Shopify, Klaviyo, and Django end to end" },
-    { value: "django-commerce-backend", label: "Django commerce backend", hint: "safe APIs, webhooks, jobs, and persistence" },
-  ],
-  "Shopify AI Toolkit (Official)": [
-    { value: "shopify-admin", label: "Shopify Admin GraphQL", hint: "official Shopify API skill" },
-    { value: "shopify-liquid", label: "Shopify Liquid", hint: "official Shopify theme skill" },
-    { value: "shopify-custom-data", label: "Shopify custom data", hint: "official metafields and metaobjects skill" },
-    { value: "shopify-use-shopify-cli", label: "Shopify CLI", hint: "official Shopify CLI workflow skill" },
-    { value: "shopify-dev", label: "Shopify developer docs", hint: "official cross-API documentation skill" },
-  ],
-} as const;
-
-export function skillGroupsForProfile(profile: SetupProfile) {
-  return profile === "commerce" ? COMMERCE_SKILL_GROUPS : GENERAL_SKILL_GROUPS;
+export interface SkillOption {
+  value: string;
+  label: string;
+  hint: string;
 }
+
+export const SKILL_GROUPS: Record<string, readonly SkillOption[]> = {
+  Build: [
+    { value: "implement", label: "implement", hint: "code changes end to end" },
+    { value: "tdd", label: "tdd", hint: "failing test first for fixes and features" },
+    { value: "diagnosing-bugs", label: "diagnosing-bugs", hint: "root-cause loop for hard bugs" },
+    { value: "deslop", label: "deslop", hint: "remove AI slop; tracks what is already clean" },
+    { value: "blast-radius", label: "blast-radius", hint: "prove what a change could break" },
+    { value: "correct", label: "correct", hint: "turn repeated mistakes into types, lints, tests" },
+  ],
+  Review: [
+    { value: "diff-review", label: "diff-review", hint: "correctness and spec gate" },
+    { value: "thermo-nuclear-code-quality-review", label: "thermo-nuclear-code-quality-review", hint: "strict quality review after a feature is built" },
+    { value: "security-audit", label: "security-audit", hint: "trust-boundary changes" },
+  ],
+  Planning: [
+    { value: "wayfinder", label: "wayfinder", hint: "map and decide work too big for one session" },
+    { value: "grilling", label: "grilling", hint: "pressure-test a plan" },
+    { value: "domain-modeling", label: "domain-modeling", hint: "glossary and ADRs" },
+    { value: "to-spec", label: "to-spec", hint: "conversation to spec" },
+    { value: "to-tickets", label: "to-tickets", hint: "spec to vertical tickets" },
+    { value: "reframe", label: "reframe", hint: "restate the goal with expert vocabulary" },
+    { value: "figure-it-out", label: "figure-it-out", hint: "auditable plan, log, and verification" },
+    { value: "how", label: "how", hint: "explain how part of the code works" },
+  ],
+  Architecture: [
+    { value: "codebase-design", label: "codebase-design", hint: "deep modules and seams" },
+    { value: "improve-codebase-architecture", label: "improve-codebase-architecture", hint: "find high-leverage refactors" },
+  ],
+  Design: [
+    { value: "design", label: "design", hint: "build and polish UI" },
+    { value: "motion", label: "motion", hint: "animation build, review, audit" },
+    { value: "design-review", label: "design-review", hint: "ranked UI review of a screen or diff" },
+    { value: "ui-workbench", label: "ui-workbench", hint: "every state, worst-case data, variants" },
+    { value: "taste", label: "taste", hint: "capture a style; learn from corrections" },
+  ],
+  "Writing and setup": [
+    { value: "writing", label: "writing", hint: "clear docs, READMEs, PR text" },
+    { value: "project-startup", label: "project-startup", hint: "new or unconfigured projects" },
+    { value: "migrate-oxlint-config", label: "migrate-oxlint-config", hint: "adopt the strict oxlint preset" },
+    { value: "automate-me", label: "automate-me", hint: "build a personal skill from your sessions" },
+  ],
+  Domain: [
+    { value: "postgres-patterns", label: "postgres-patterns", hint: "PostgreSQL work" },
+    { value: "seo", label: "seo", hint: "crawlability and search performance" },
+  ],
+  Delivery: [
+    { value: "git", label: "git", hint: "branches, commits, PRs" },
+    { value: "handoff", label: "handoff", hint: "compact continuation notes" },
+    { value: "karpathy-guidelines", label: "karpathy-guidelines", hint: "surgical coding guardrails" },
+  ],
+};
+
+export const ALL_SKILLS = Object.values(SKILL_GROUPS).flatMap((group) => group.map((skill) => skill.value));
 
 export const PROJECT_TYPE_META = {
-  "full-stack": {
-    label: "Full-stack",
-    summary: "Frontend and backend work in the same project.",
-  },
-  backend: {
-    label: "Backend",
-    summary: "APIs, services, data, or infrastructure without a frontend surface.",
-  },
-  frontend: {
-    label: "Frontend",
-    summary: "UI-focused project without backend-specific workflows.",
-  },
-  general: {
-    label: "General / other",
-    summary: "CLI, library, tooling, documentation, or mixed non-web work.",
-  },
+  "full-stack": { label: "Full-stack", summary: "Frontend and backend in the same project." },
+  backend: { label: "Backend", summary: "APIs, services, data, or infrastructure." },
+  frontend: { label: "Frontend", summary: "UI-focused project." },
+  general: { label: "General / other", summary: "CLI, library, tooling, or docs." },
 } as const;
 
 export const PROJECT_STAGE_META = {
-  established: {
-    label: "Established project",
-    summary: "Already has code, conventions, or an agent harness.",
-  },
-  greenfield: {
-    label: "Greenfield project",
-    summary: "New or unconfigured project that benefits from startup context.",
-  },
+  established: { label: "Established project", summary: "Already has code and conventions." },
+  greenfield: { label: "Greenfield project", summary: "New or unconfigured project." },
 } as const;
-
-const CORE_RECOMMENDED_SKILLS = [
-  "implement",
-  "diagnosing-bugs",
-  "tdd",
-  "code-review",
-  "karpathy-guidelines",
-  "security-audit",
-  "git",
-  "handoff",
-] as const;
-
-const PROJECT_TYPE_RECOMMENDATIONS = {
-  "full-stack": ["design", "seo", "postgres-patterns"],
-  backend: ["postgres-patterns"],
-  frontend: ["design", "seo"],
-  general: [],
-} as const satisfies Record<ProjectType, readonly string[]>;
-
-const PROJECT_STAGE_RECOMMENDATIONS = {
-  established: [],
-  greenfield: ["project-startup"],
-} as const satisfies Record<ProjectStage, readonly string[]>;
-
-const PROFILE_RECOMMENDATIONS = {
-  general: [],
-  commerce: [
-    "klaviyo-operations",
-    "klaviyo-product-recommendations",
-    "klaviyo-customer-agent",
-    "commerce-integration-debugging",
-    "django-commerce-backend",
-    "shopify-admin",
-    "shopify-liquid",
-    "shopify-custom-data",
-    "shopify-use-shopify-cli",
-    "shopify-dev",
-  ],
-} as const satisfies Record<SetupProfile, readonly string[]>;
-
-const SCOPE_RECOMMENDATIONS = {
-  skills: [],
-  "skills-hooks": [],
-  "skills-memory": [],
-  subagents: [],
-  orchestration: [
-    "to-spec",
-    "to-tickets",
-    "grill-with-docs",
-    "codebase-design",
-    "improve-codebase-architecture",
-  ],
-} as const satisfies Record<InstallScope, readonly string[]>;
-
-export function recommendedSkills(
-  profile: SetupProfile,
-  scope: InstallScope,
-  projectType: ProjectType,
-  projectStage: ProjectStage,
-): string[] {
-  return [...new Set([
-    ...CORE_RECOMMENDED_SKILLS,
-    ...PROFILE_RECOMMENDATIONS[profile],
-    ...PROJECT_TYPE_RECOMMENDATIONS[projectType],
-    ...PROJECT_STAGE_RECOMMENDATIONS[projectStage],
-    ...SCOPE_RECOMMENDATIONS[scope],
-  ])];
-}
-
-// Former skill names. security-review shadowed Claude Code's bundled /security-review,
-// so installs recorded under it migrate to the new name.
-export const RENAMED_SKILLS: Readonly<Record<string, string>> = {
-  "security-review": "security-audit",
-};
-
-// Claude Code bundles /code-review, so the Claude copy installs under a different folder.
-export const CLAUDE_SKILL_DIRS: Readonly<Record<string, string>> = {
-  "code-review": "diff-review",
-};
-
-export function skillDirName(platform: Platform, skill: string): string {
-  return platform === "claude" ? CLAUDE_SKILL_DIRS[skill] ?? skill : skill;
-}
-
-export function migrateSkillNames(skills: readonly string[]): string[] {
-  return [...new Set(skills.map((skill) => RENAMED_SKILLS[skill] ?? skill))];
-}
-
-export const ORCHESTRATION_SKILL = "orchestrate";
-
-export function selectableSkillsForProfile(profile: SetupProfile): string[] {
-  return Object.values(skillGroupsForProfile(profile)).flatMap((group) => group.map((skill) => skill.value));
-}
 
 export type ProjectType = keyof typeof PROJECT_TYPE_META;
 export type ProjectStage = keyof typeof PROJECT_STAGE_META;
+
+const CORE_RECOMMENDED = [
+  "implement", "tdd", "diagnosing-bugs", "deslop", "diff-review", "thermo-nuclear-code-quality-review",
+  "security-audit", "git", "handoff", "karpathy-guidelines", "codebase-design", "writing",
+] as const;
+
+const PROJECT_TYPE_RECOMMENDED: Record<ProjectType, readonly string[]> = {
+  "full-stack": ["design", "motion", "design-review", "seo", "postgres-patterns"],
+  backend: ["postgres-patterns"],
+  frontend: ["design", "motion", "design-review", "seo"],
+  general: [],
+};
+
+const PROJECT_STAGE_RECOMMENDED: Record<ProjectStage, readonly string[]> = {
+  established: [],
+  greenfield: ["project-startup", "wayfinder", "grilling", "domain-modeling", "to-spec", "to-tickets"],
+};
+
+export function recommendedSkills(projectType: ProjectType, projectStage: ProjectStage): string[] {
+  return [...new Set([...CORE_RECOMMENDED, ...PROJECT_TYPE_RECOMMENDED[projectType], ...PROJECT_STAGE_RECOMMENDED[projectStage]])];
+}
+
+// Former names: installs recorded under them move to the new name.
+export const RENAMED_SKILLS: Readonly<Record<string, string>> = {
+  "security-review": "security-audit",
+  "code-review": "diff-review",
+  "grill-with-docs": "grilling",
+};
+
+// Folders v1 installed that v2 no longer ships; update removes them.
+export const RETIRED_SKILLS = [
+  "caveman", "orchestrate", "grill-with-docs", "code-review", "security-review",
+  "commerce-integration-debugging", "django-commerce-backend",
+  "klaviyo-customer-agent", "klaviyo-operations", "klaviyo-product-recommendations",
+  "shopify-admin", "shopify-custom-data", "shopify-dev", "shopify-liquid", "shopify-use-shopify-cli",
+] as const;
+
+export function migrateSkillNames(skills: readonly string[]): string[] {
+  return [...new Set(skills.map((skill) => RENAMED_SKILLS[skill] ?? skill))].filter((skill) => ALL_SKILLS.includes(skill));
+}

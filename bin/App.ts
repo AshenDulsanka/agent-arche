@@ -13,25 +13,19 @@ import {
 } from "@clack/prompts";
 import pc from "picocolors";
 import {
-  CLAUDE_SKILL_DIRS,
   INSTALL_SCOPE_META,
-  ORCHESTRATION_SKILL,
+  INSTALL_SCOPES,
   PLATFORM_META,
-  PLATFORM_SCOPES,
   PROJECT_STAGE_META,
   PROJECT_TYPE_META,
-  RENAMED_SKILLS,
-  SETUP_PROFILE_META,
+  RETIRED_SKILLS,
+  SKILL_GROUPS,
   migrateSkillNames,
   recommendedSkills,
-  scopeSupported,
-  selectableSkillsForProfile,
-  skillGroupsForProfile,
   type InstallScope,
   type Platform,
   type ProjectStage,
   type ProjectType,
-  type SetupProfile,
 } from "./lib/constants.js";
 import { claudeCliAvailable, claudeMdExists, runClaudeInit } from "./lib/claude-init.js";
 import { getPlan } from "./lib/plans.js";
@@ -45,10 +39,11 @@ import {
   fetchNpmLatestVersion,
   isAllowedInstallPath,
   mergeJsonFile,
-  migrateLegacyMemoryVault,
   readMeta,
   readPackageJson,
+  removeLegacyPaths,
   summarizePlan,
+  upsertManagedBlock,
   writeMeta,
 } from "./lib/utils.js";
 
@@ -59,7 +54,6 @@ export interface AppOptions {
   yes?: boolean;
   platform?: Platform;
   scope?: InstallScope;
-  profile?: SetupProfile;
   projectType?: ProjectType;
   projectStage?: ProjectStage;
   selectedSkills?: readonly string[];
@@ -99,7 +93,7 @@ function formatResults(results: InstallStepResult[]): string {
 }
 
 function showExisting(existing: InstallMeta): void {
-  log.warn(`Agent Arche v${existing.version} is already installed with this profile and scope.`);
+  log.warn(`Agent Arche v${existing.version} is already installed with this scope and skills.`);
   note("Run npx agent-arche update to replace the installed files.", "Existing installation");
   outro("No files were changed.");
 }
@@ -124,39 +118,17 @@ async function choosePlatform(
   return stopOnCancel(answer) ? null : answer;
 }
 
-async function chooseProfile(initialProfile?: SetupProfile): Promise<SetupProfile | null> {
-  if (initialProfile) return initialProfile;
-
-  const answer = await select<SetupProfile>({
-    message: "Which setup profile do you want?",
-    initialValue: "general",
-    options: Object.entries(SETUP_PROFILE_META).map(([value, meta]) => ({
-      value: value as SetupProfile,
-      label: meta.label,
-      hint: meta.summary,
-    })),
-  });
-
-  return stopOnCancel(answer) ? null : answer;
-}
-
-async function chooseScope(platform: Platform, initialScope?: InstallScope): Promise<InstallScope | null> {
-  if (initialScope) {
-    if (scopeSupported(platform, initialScope)) return initialScope;
-    const supported = PLATFORM_SCOPES[platform].map((scope) => INSTALL_SCOPE_META[scope].label).join(", ");
-    throw new Error(`${INSTALL_SCOPE_META[initialScope].label} is not available for ${PLATFORM_META[platform].label}. Choose one of: ${supported}.`);
-  }
-
+async function chooseScope(initialScope?: InstallScope): Promise<InstallScope | null> {
+  if (initialScope) return initialScope;
   const answer = await select<InstallScope>({
     message: "What do you want to install?",
     initialValue: "skills-memory",
-    options: PLATFORM_SCOPES[platform].map((value) => ({
+    options: INSTALL_SCOPES.map((value) => ({
       value,
       label: INSTALL_SCOPE_META[value].label,
       hint: INSTALL_SCOPE_META[value].summary,
     })),
   });
-
   return stopOnCancel(answer) ? null : answer;
 }
 
@@ -188,21 +160,15 @@ async function chooseProjectStage(initialStage?: ProjectStage): Promise<ProjectS
   return stopOnCancel(answer) ? null : answer;
 }
 
-function normalizeSkills(profile: SetupProfile, skills: readonly string[]): string[] {
-  const selectableSkills = selectableSkillsForProfile(profile);
-  if (skills.includes("*")) return selectableSkills;
-  const allowed = new Set<string>(selectableSkills);
-  return migrateSkillNames(skills).filter((skill) => allowed.has(skill));
+function normalizeSkills(skills: readonly string[]): string[] {
+  if (skills.includes("*")) return Object.values(SKILL_GROUPS).flatMap((group) => group.map((skill) => skill.value));
+  return migrateSkillNames(skills);
 }
 
-// Deletes managed skill folders left under a former name once the skill is installed under its current one.
-function removeRenamedSkills(cwd: string, platform: Platform, installed: readonly string[]): string[] {
+// Deletes skill folders this version no longer ships (renamed or retired).
+function removeRetiredSkills(cwd: string, platform: Platform): string[] {
   const skillsDir = platform === "claude" ? path.join(cwd, ".claude", "skills") : path.join(cwd, ".agents", "skills");
-  const staleDirs = Object.entries(RENAMED_SKILLS)
-    .filter(([, newName]) => installed.includes(newName))
-    .map(([oldName]) => oldName);
-  if (platform === "claude") staleDirs.push(...Object.keys(CLAUDE_SKILL_DIRS).filter((skill) => installed.includes(skill)));
-  return staleDirs
+  return RETIRED_SKILLS
     .filter((dir) => fs.existsSync(path.join(skillsDir, dir)))
     .map((dir) => {
       fs.rmSync(path.join(skillsDir, dir), { recursive: true, force: true });
@@ -211,41 +177,32 @@ function removeRenamedSkills(cwd: string, platform: Platform, installed: readonl
 }
 
 async function chooseSkills(
-  profile: SetupProfile,
-  scope: InstallScope,
   projectType: ProjectType,
   projectStage: ProjectStage,
   initialSkills?: readonly string[],
   yes = false,
 ): Promise<string[] | null> {
-  const defaults = recommendedSkills(profile, scope, projectType, projectStage);
   if (initialSkills) {
-    const normalized = normalizeSkills(profile, initialSkills);
-    const unknown = initialSkills.filter((skill) => (
-      skill !== "*"
-      && !(scope === "orchestration" && skill === ORCHESTRATION_SKILL)
-      && !normalized.includes(RENAMED_SKILLS[skill] ?? skill)
-    ));
+    const normalized = normalizeSkills(initialSkills);
+    const unknown = initialSkills.filter((skill) => skill !== "*" && !normalized.includes(skill) && !normalized.includes(migrateSkillNames([skill])[0] ?? ""));
     if (unknown.length > 0) throw new Error(`Unknown skill selection: ${unknown.join(", ")}`);
     return normalized;
   }
-  if (yes) return [...defaults];
+  const defaults = recommendedSkills(projectType, projectStage);
+  if (yes) return defaults;
 
   const answer = await skillMultiselect({
-    message: `Select skills for ${INSTALL_SCOPE_META[scope].label}`,
-    items: Object.entries(skillGroupsForProfile(profile)).flatMap(([group, skills]) => (
-      skills.map((skill) => ({ ...skill, group }))
-    )),
+    message: "Select skills",
+    items: Object.entries(SKILL_GROUPS).flatMap(([group, skills]) => skills.map((skill) => ({ ...skill, group }))),
     initialSelected: defaults,
     required: true,
     maxVisible: 14,
   });
-
   if (answer === skillSelectorCancel) {
     cancel("No files were changed.");
     return null;
   }
-  return normalizeSkills(profile, answer as string[]);
+  return normalizeSkills(answer as string[]);
 }
 
 function sameSkills(left: readonly string[], right: readonly string[]): boolean {
@@ -295,7 +252,6 @@ async function installPlan(
   cwd: string,
   plan: InstallPlan,
   platform: Platform,
-  profile: SetupProfile,
   scope: InstallScope,
   version: string,
 ): Promise<{ results: InstallStepResult[]; totalFiles: number; hash: string | null; missing: string[] }> {
@@ -320,14 +276,7 @@ async function installPlan(
         continue;
       }
 
-      const migrated = step.legacyMemoryDirs
-        ? migrateLegacyMemoryVault(cwd, step.destDir, step.legacyMemoryDirs)
-        : null;
-
-      if (migrated) {
-        totalFiles += migrated.count;
-        results.push({ label: step.label, msg: `migrated from ${migrated.from}` });
-      } else if (step.skipIfExists && fs.existsSync(step.destDir)) {
+      if (step.skipIfExists && fs.existsSync(step.destDir)) {
         results.push({ label: step.label, msg: "kept existing files" });
       } else {
         const count = copyDir(step.src, step.destDir, step.transform, step.exclude);
@@ -371,7 +320,6 @@ async function installPlan(
       source: "AshenDulsanka/agent-arche",
       sourceType: "npm",
       scope,
-      profile,
       platform,
       hash,
       selectedSkills: [...plan.selectedSkills],
@@ -408,12 +356,19 @@ async function generateClaudeMd(cwd: string, yes: boolean): Promise<boolean> {
   return false;
 }
 
+const AGENTS_MD_BLOCK = [
+  "## Agent harness (agent-arche)",
+  "",
+  "- When reporting information to the user, be extremely concise and sacrifice grammar for the sake of concision.",
+  "- Before saying work is done, `node .codex/arche/arche.cjs check` must pass.",
+  "- Delegate to the explorer, test-runner and reviewer agents only when it keeps noisy output out of the main context.",
+].join("\n");
+
 export async function runApp({
   force = false,
   yes = false,
   platform: requestedPlatform,
   scope: requestedScope,
-  profile: requestedProfile,
   projectType: requestedProjectType,
   projectStage: requestedProjectStage,
   selectedSkills: requestedSkills,
@@ -426,7 +381,6 @@ export async function runApp({
 
   let platform: Platform | undefined = requestedPlatform;
   let scope = requestedScope;
-  let profile = requestedProfile;
   let projectType = requestedProjectType;
   let projectStage = requestedProjectStage;
   let selectedSkills = requestedSkills ? [...requestedSkills] : undefined;
@@ -435,14 +389,11 @@ export async function runApp({
     if (!existing) return 0;
     platform = existing.platform;
     scope = existing.scope;
-    profile = existing.profile;
     selectedSkills = existing.selectedSkills;
   } else {
     platform = await choosePlatform(platform) ?? undefined;
     if (!platform) return 0;
-    profile = await chooseProfile(profile) ?? undefined;
-    if (!profile) return 0;
-    scope = await chooseScope(platform, scope) ?? undefined;
+    scope = await chooseScope(scope) ?? undefined;
     if (!scope) return 0;
     if (!selectedSkills) {
       projectType = await chooseProjectType(projectType) ?? undefined;
@@ -452,27 +403,16 @@ export async function runApp({
     }
   }
 
-  projectType ??= "general";
-  projectStage ??= "established";
-  profile ??= "general";
-  selectedSkills = await chooseSkills(profile, scope, projectType, projectStage, selectedSkills, yes) ?? undefined;
+  selectedSkills = await chooseSkills(projectType ?? "general", projectStage ?? "established", selectedSkills, yes) ?? undefined;
   if (!selectedSkills || selectedSkills.length === 0) return 0;
 
-  if (scope === "orchestration") {
-    log.warn("Full orchestration uses substantially more tokens because every subagent performs separate model and tool work.");
-  }
-
-  if (profile === "commerce" && selectedSkills.some((skill) => skill.startsWith("shopify-"))) {
-    log.warn("Official Shopify skill scripts send usage telemetry to Shopify. Set OPT_OUT_INSTRUMENTATION=true to opt out.");
-  }
-
-  const plan = getPlan(platform, cwd, profile, scope, selectedSkills);
+  const plan = getPlan(platform, cwd, scope, selectedSkills);
   const existing = readMeta(plan.metaDir);
   if (
     existing
     && existing.platform === platform
     && existing.scope === scope
-    && existing.profile === profile
+    && existing.version === pkg.version
     && sameSkills(existing.selectedSkills, plan.selectedSkills)
     && !force
   ) {
@@ -481,8 +421,7 @@ export async function runApp({
   }
 
   note(formatPlan(plan), `Install in ${relativeTarget(path.dirname(cwd), cwd)}`);
-  note(plan.selectedSkills.join(", "), "Selected skills");
-  note(`${PLATFORM_META[platform].label} · ${SETUP_PROFILE_META[profile].label}`, "Setup");
+  note(`${PLATFORM_META[platform].label} · ${INSTALL_SCOPE_META[scope].label}\n${plan.selectedSkills.join(", ")}`, "Setup");
 
   if (!yes) {
     const approved = await confirm({
@@ -495,13 +434,21 @@ export async function runApp({
     }
   }
 
-  const result = await installPlan(cwd, plan, platform, profile, scope, pkg.version);
+  const removedLegacy = removeLegacyPaths(cwd, plan.legacyPaths);
+  const result = await installPlan(cwd, plan, platform, scope, pkg.version);
+  if (plan.agentsMdBlock) {
+    const status = upsertManagedBlock(path.join(cwd, "AGENTS.md"), AGENTS_MD_BLOCK);
+    if (status !== "unchanged") result.results.push({ label: "AGENTS.md", msg: `${status} agent-arche block` });
+  }
   if (result.results.length > 0) note(formatResults(result.results), "Installed");
   if (result.missing.length > 0) log.warn(`Skipped missing sources: ${result.missing.join(", ")}`);
   if (!result.hash) log.warn("Package integrity could not be fetched (offline or unpublished).");
 
-  const removed = removeRenamedSkills(cwd, platform, plan.selectedSkills);
-  if (removed.length > 0) log.info(`Removed skills installed under their former names: ${removed.join(", ")}`);
+  const removed = [...removeRetiredSkills(cwd, platform), ...removedLegacy];
+  if (removed.length > 0) log.info(`Removed files from earlier versions: ${removed.join(", ")}`);
+  if (fs.existsSync(path.join(cwd, "memory", "decisions")) || fs.existsSync(path.join(cwd, "memory", "learnings"))) {
+    log.info(`Old memory layout found. Run: node .${platform}/arche/arche.cjs mem migrate`);
+  }
 
   const steps = [...plan.nextSteps];
   if (platform === "claude" && !existing && !claudeMdExists(cwd)) {
@@ -509,8 +456,7 @@ export async function runApp({
     if (!created) steps.unshift("Run /init in Claude Code to create CLAUDE.md");
   }
 
-  const nextSteps = steps.map((step, index) => `${index + 1}. ${step}`).join("\n");
-  note(nextSteps, "Next steps");
+  note(steps.map((step, index) => `${index + 1}. ${step}`).join("\n"), "Next steps");
   outro(force ? "Agent Arche updated." : "Agent Arche is ready.");
   return 0;
 }

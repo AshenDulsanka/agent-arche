@@ -125,8 +125,11 @@ export async function skillMultiselect({
   required = false,
 }: SkillSelectorOptions): Promise<string[] | symbol> {
   return new Promise((resolve) => {
-    const terminalRows = process.stdout.rows || 24;
-    const viewportSize = Math.max(3, Math.min(maxVisible, terminalRows - 9));
+    // The frame is the list plus FRAME_LINES fixed lines and the trailing newline. It must fit in
+    // the terminal: if it is taller, the terminal scrolls, the cursor-up redraw cannot reach the
+    // first line, and the header disappears (the v1 bug).
+    const FRAME_LINES = 10;
+    const viewportSizeFor = (): number => Math.max(3, Math.min(maxVisible, (process.stdout.rows || 24) - FRAME_LINES - 1));
     const selected = new Set(initialSelected);
     const collapsedGroups = new Set<string>();
     const rl = readline.createInterface({ input: process.stdin, output: silentOutput, terminal: false });
@@ -143,6 +146,7 @@ export async function skillMultiselect({
       lines.push(`${icon}  ${pc.bold(truncate(message, Math.max(20, (process.stdout.columns || 80) - 5)))}`);
 
       if (state === "active") {
+        const viewportSize = viewportSizeFor();
         const visibleStart = Math.max(0, Math.min(
           cursor - Math.floor(viewportSize / 2),
           Math.max(0, entries.length - viewportSize),
@@ -179,7 +183,7 @@ export async function skillMultiselect({
           const tree = groupItems.at(-1) === entry.item ? "└─" : "├─";
           const mark = selected.has(entry.item.value) ? pc.green("●") : pc.dim("○");
           const label = active ? pc.underline(entry.item.label) : entry.item.label;
-          const hintWidth = Math.max(0, columns - displayWidth(entry.item.label) - 16);
+          const hintWidth = Math.max(0, columns - displayWidth(entry.item.label) - 17);
           const hint = hintWidth > 4 ? pc.dim(` (${truncate(entry.item.hint, hintWidth)})`) : "";
           lines.push(`${pc.dim("│")} ${pointer} ${pc.dim(tree)} ${mark} ${label}${hint}`);
         }
@@ -204,7 +208,7 @@ export async function skillMultiselect({
           lines.push(`${pc.dim("│")}   ${pc.dim(detailLine)}`);
         }
         lines.push(pc.dim("│"));
-        lines.push(`${pc.dim("│")}   ${pc.dim("↑↓ move, ←→ collapse/expand, space select, enter confirm, esc cancel")}`);
+        lines.push(`${pc.dim("│")}   ${pc.dim(truncate("↑↓ move · ←→ fold · space toggle · enter confirm · esc cancel", Math.max(10, columns - 5)))}`);
         lines.push(pc.dim("└"));
       } else if (state === "submit") {
         const labels = items.filter((item) => selected.has(item.value)).map((item) => item.label);

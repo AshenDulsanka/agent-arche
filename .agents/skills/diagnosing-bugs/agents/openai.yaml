@@ -1,0 +1,4 @@
+interface:
+  display_name: "Diagnosing Bugs"
+  short_description: "Feedback-loop-first diagnosis for hard bugs and performance regressions."
+  default_prompt: "Use $diagnosing-bugs for this task."

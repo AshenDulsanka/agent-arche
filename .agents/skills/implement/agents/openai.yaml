@@ -1,0 +1,4 @@
+interface:
+  display_name: "Implement"
+  short_description: "Implement requested code changes end to end from a prompt, spec or ticket, then run the standard verify flow."
+  default_prompt: "Use $implement for this task."

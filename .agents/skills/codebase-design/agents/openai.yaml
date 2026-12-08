@@ -1,0 +1,4 @@
+interface:
+  display_name: "Codebase Design"
+  short_description: "Deep-module vocabulary for interface and seam design"
+  default_prompt: "Use $codebase-design for this task."

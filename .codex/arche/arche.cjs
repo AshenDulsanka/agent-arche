@@ -1,0 +1,902 @@
+#!/usr/bin/env node
+'use strict';
+// agent-arche runtime: memory, project checks, deslop state and hook handlers.
+// One dependency-free file shared by Claude Code (.claude/arche/) and Codex (.codex/arche/).
+// Usage: node arche.cjs <command> [args]   (run with "help" for the list)
+
+// Node 22+: cache compiled code between hook runs (cuts startup on every hook call).
+try { require('module').enableCompileCache?.(); } catch { /* older Node */ }
+
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { spawnSync } = require('child_process');
+
+const PLATFORM = __dirname.split(/[\\/]/).includes('.codex') ? 'codex' : 'claude';
+const LIMITS = {
+  manifestChars: 1200,
+  summaryChars: 160,
+  cardBodyLines: 40,
+  activeCards: 60,
+  reviewDays: 90,
+  handoffDays: 7,
+  promptHits: 3,
+  outputLines: 40,
+  stopBlocks: 3,
+};
+
+// ─── paths and files ─────────────────────────────────────────────────────────
+
+function findRoot(start) {
+  let dir = path.resolve(start);
+  for (;;) {
+    if (fs.existsSync(path.join(dir, '.git'))) return dir;
+    const parent = path.dirname(dir);
+    if (parent === dir) return path.resolve(start);
+    dir = parent;
+  }
+}
+
+let ROOT = findRoot(process.env.CLAUDE_PROJECT_DIR || process.cwd());
+const p = (...parts) => path.join(ROOT, ...parts);
+const read = (file) => { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } };
+const readJson = (file, fallback) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; } };
+function writeJson(file, value) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`);
+}
+
+const STATE_FILE = () => p('.agent-arche', 'state.json');   // committed
+const LOCAL_FILE = () => p('.agent-arche', 'local.json');   // gitignored, per worktree
+const CONFIG_FILE = () => p('.agent-arche', 'config.json'); // committed
+
+function git(args, opts = {}) {
+  const res = spawnSync('git', args, { cwd: ROOT, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...opts });
+  return res.status === 0 ? res.stdout.replace(/\s+$/, '') : null;
+}
+
+function lines(text) { return text ? text.split(/\r?\n/).filter(Boolean) : []; }
+
+function tail(text, n = LIMITS.outputLines) {
+  const all = String(text || '').replace(/\x1b\[[0-9;]*m/g, '').split(/\r?\n/).filter((l) => l.trim());
+  return (all.length > n ? [`… ${all.length - n} earlier lines omitted`, ...all.slice(-n)] : all).join('\n');
+}
+
+// ─── config ──────────────────────────────────────────────────────────────────
+
+function makeTargets() {
+  const text = read(p('Makefile')) || read(p('makefile')) || '';
+  return new Set([...text.matchAll(/^([A-Za-z0-9_.-]+)\s*:(?!=)/gm)].map((m) => m[1]));
+}
+
+function detectChecks() {
+  const t = makeTargets();
+  const parts = ['lint', 'typecheck'].filter((x) => t.has(x));
+  return {
+    fast: t.has('ci-fast') ? 'make ci-fast' : parts.length ? `make ${parts.join(' ')}` : null,
+    full: t.has('ci') ? 'make ci' : null,
+    file: t.has('lint-file') ? 'make lint-file FILE={file}' : null,
+  };
+}
+
+function config() {
+  const saved = readJson(CONFIG_FILE(), {});
+  const detected = detectChecks();
+  return {
+    baseBranch: saved.baseBranch || null,
+    checks: { ...detected, ...(saved.checks || {}) },
+  };
+}
+
+function baseRef() {
+  const cfg = config();
+  const candidates = cfg.baseBranch ? [cfg.baseBranch] : ['development', 'main', 'master'];
+  for (const name of candidates) {
+    for (const ref of [`origin/${name}`, name]) {
+      if (git(['rev-parse', '--verify', '--quiet', ref])) return ref;
+    }
+  }
+  return null;
+}
+
+// ─── changed files ───────────────────────────────────────────────────────────
+
+function workingTreeFiles() {
+  return lines(git(['status', '--porcelain=v1', '-uall']))
+    .map((l) => l.slice(3).replace(/^.* -> /, '').replace(/^"|"$/g, ''));
+}
+
+function changedSince(ref) {
+  const committed = ref ? lines(git(['diff', '--name-only', `${ref}..HEAD`])) : [];
+  return [...new Set([...committed, ...workingTreeFiles()])]
+    .filter((f) => !f.startsWith('.agent-arche/') && fs.existsSync(p(f)))
+    .sort();
+}
+
+function branchChanged() {
+  const base = baseRef();
+  const mergeBase = base ? git(['merge-base', 'HEAD', base]) : null;
+  return changedSince(mergeBase);
+}
+
+// ─── memory ──────────────────────────────────────────────────────────────────
+
+function parseFrontmatter(text) {
+  const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(text || '');
+  if (!m) return null;
+  const data = {};
+  for (const line of m[1].split(/\r?\n/)) {
+    const kv = /^([A-Za-z_]+):\s*(.*)$/.exec(line);
+    if (!kv) continue;
+    let value = kv[2].trim();
+    if (/^\[.*\]$/.test(value)) {
+      value = value.slice(1, -1).split(',').map((s) => s.trim().replace(/^["']|["']$/g, '')).filter(Boolean);
+    } else value = value.replace(/^["']|["']$/g, '');
+    data[kv[1]] = value;
+  }
+  return { data, body: text.slice(m[0].length) };
+}
+
+function cardsDir() { return p('memory', 'cards'); }
+
+function loadCards() {
+  const dir = cardsDir();
+  if (!fs.existsSync(dir)) return [];
+  return fs.readdirSync(dir).filter((f) => f.endsWith('.md')).map((file) => {
+    const text = read(path.join(dir, file));
+    const fm = parseFrontmatter(text) || { data: {}, body: text || '' };
+    const d = fm.data;
+    const list = (v) => (Array.isArray(v) ? v : v ? [v] : []);
+    return {
+      file: `memory/cards/${file}`,
+      id: d.id || file.replace(/\.md$/, ''),
+      kind: d.kind || 'note',
+      status: d.status || 'active',
+      summary: d.summary || '',
+      tags: list(d.tags),
+      paths: list(d.paths),
+      verified: d.verified_commit || d.last_verified_commit || '',
+      reviewAfter: d.review_after || '',
+      supersedes: list(d.supersedes),
+      body: fm.body,
+      raw: text,
+      hasFrontmatter: Boolean(parseFrontmatter(text)),
+    };
+  });
+}
+
+const STOP = new Set('a an and are as at be by do does for from has have how i in is it its of on or our should so that the this to use was we what when where which why will with you your can into not only then them they there these those than but if about after before also any all more most just like make need want get let me my please add fix update change'.split(' '));
+
+// Light suffix stemming so "sessions"/"session" and "expired"/"expiry" meet.
+function stem(t) {
+  if (t.length > 5 && t.endsWith('ing')) return t.slice(0, -3);
+  if (t.length > 4 && t.endsWith('ies')) return `${t.slice(0, -3)}y`;
+  if (t.length > 4 && /(?:ed|es)$/.test(t)) return t.slice(0, -2);
+  if (t.length > 3 && t.endsWith('s') && !t.endsWith('ss')) return t.slice(0, -1);
+  return t;
+}
+
+function tokens(text) {
+  return String(text || '').toLowerCase().split(/[^a-z0-9]+/).filter((t) => t.length > 1 && !STOP.has(t)).map(stem);
+}
+
+function globToRegex(glob) {
+  const esc = glob.replace(/[.+^${}()|[\]\\]/g, '\\$&')
+    .replace(/\*\*\/?/g, '\u0000').replace(/\*/g, '[^/]*').replace(/\?/g, '[^/]').replace(/\u0000/g, '.*');
+  return new RegExp(`^${esc}$`);
+}
+
+function pathMatches(globs, files) {
+  if (!globs.length || !files.length) return false;
+  const res = globs.map(globToRegex);
+  return files.some((f) => res.some((r) => r.test(f.replace(/\\/g, '/').replace(/^\.\//, ''))));
+}
+
+// BM25 over summary (x3), tags and paths (x2) and body (x1); path globs that match files
+// named in the query add a fixed boost.
+function rank(cards, query, files = []) {
+  const active = cards.filter((c) => c.status !== 'superseded');
+  const q = [...new Set(tokens(query))];
+  if (!active.length || (!q.length && !files.length)) return [];
+  const docs = active.map((c) => {
+    const terms = [
+      ...Array(3).fill(tokens(c.summary)).flat(),
+      ...Array(2).fill(tokens([...c.tags, ...c.paths].join(' '))).flat(),
+      ...tokens(c.body),
+    ];
+    const tf = new Map();
+    for (const t of terms) tf.set(t, (tf.get(t) || 0) + 1);
+    return { card: c, tf, len: terms.length };
+  });
+  const avg = docs.reduce((s, d) => s + d.len, 0) / docs.length || 1;
+  const df = new Map(q.map((t) => [t, docs.filter((d) => d.tf.has(t)).length]));
+  const k1 = 1.2;
+  const b = 0.75;
+  return docs.map((d) => {
+    let score = 0;
+    let matched = 0;
+    for (const t of q) {
+      const f = d.tf.get(t) || 0;
+      if (!f) continue;
+      matched += 1;
+      const idf = Math.log(1 + (docs.length - df.get(t) + 0.5) / (df.get(t) + 0.5));
+      score += idf * ((f * (k1 + 1)) / (f + k1 * (1 - b + (b * d.len) / avg)));
+    }
+    const pathHit = pathMatches(d.card.paths, files);
+    if (pathHit) score += 3;
+    const summary = new Set(tokens(d.card.summary));
+    const coverage = summary.size ? q.filter((t) => summary.has(t)).length / summary.size : 0;
+    return { card: d.card, score, matched, pathHit, coverage };
+  }).filter((r) => r.score > 0).sort((x, y) => y.score - x.score);
+}
+
+function daysSince(dateText) {
+  const t = Date.parse(dateText);
+  return Number.isNaN(t) ? Infinity : (Date.now() - t) / 86400000;
+}
+
+function isExpired(card) {
+  if (!card.reviewAfter) return false;
+  const t = Date.parse(card.reviewAfter);
+  return !Number.isNaN(t) && t < Date.now();
+}
+
+function label(card) {
+  const flags = [];
+  if (isExpired(card)) flags.push('review due');
+  const suspect = readJson(LOCAL_FILE(), {}).suspectCards || [];
+  if (suspect.includes(card.id)) flags.push('code changed since verified');
+  return `${card.id}  ${card.summary}${flags.length ? `  [UNVERIFIED: ${flags.join(', ')}]` : ''}`;
+}
+
+function filesInText(text) {
+  return [...String(text || '').matchAll(/(?:^|[\s`'"(])((?:[\w.-]+\/)+[\w.-]+\.[A-Za-z0-9]+|[\w-]+\.(?:ts|tsx|js|jsx|cjs|mjs|py|go|rs|rb|java|kt|cs|php|sql|css|scss|html|md|json|toml|ya?ml))(?=$|[\s`'"),:])/g)]
+    .map((m) => m[1]);
+}
+
+function memQuery(task, files = []) {
+  const hits = rank(loadCards(), task, [...files, ...filesInText(task)]).slice(0, 8);
+  return hits.length ? hits.map((h) => label(h.card)).join('\n') : 'No matching memory cards.';
+}
+
+function nextId(cards, kind) {
+  const prefix = { decision: 'DEC', constraint: 'CON', pattern: 'PAT', gotcha: 'GOT' }[kind] || 'MEM';
+  const nums = cards.map((c) => (new RegExp(`^${prefix}-(\\d+)$`).exec(c.id) || [])[1]).filter(Boolean).map(Number);
+  return `${prefix}-${String((nums.length ? Math.max(...nums) : 0) + 1).padStart(3, '0')}`;
+}
+
+function isoDate(daysAhead = 0) {
+  return new Date(Date.now() + daysAhead * 86400000).toISOString().slice(0, 10);
+}
+
+function memAdd(kind, summary, opts) {
+  const kinds = ['decision', 'constraint', 'pattern', 'gotcha'];
+  if (!kinds.includes(kind)) return fail(`kind must be one of: ${kinds.join(', ')}`);
+  if (!summary) return fail('summary is required');
+  if (summary.length > LIMITS.summaryChars) return fail(`summary is ${summary.length} chars; keep it under ${LIMITS.summaryChars}`);
+  const cards = loadCards();
+  const active = cards.filter((c) => c.status !== 'superseded');
+  if (active.length >= LIMITS.activeCards) return fail(`already ${active.length} active cards (limit ${LIMITS.activeCards}); supersede or delete one first`);
+  const dup = rank(active, summary).find((r) => r.matched >= Math.max(2, Math.ceil(tokens(summary).length * 0.6)));
+  if (dup && !opts.force) return fail(`looks like ${dup.card.id} ("${dup.card.summary}"). Update that card instead, or pass --force`);
+  const id = nextId(cards, kind);
+  const list = (v) => `[${(v ? v.split(',') : []).map((s) => s.trim()).filter(Boolean).join(', ')}]`;
+  const text = [
+    '---',
+    `id: ${id}`,
+    `kind: ${kind}`,
+    'status: active',
+    `summary: ${summary.replace(/\n/g, ' ')}`,
+    `paths: ${list(opts.paths)}`,
+    `tags: ${list(opts.tags)}`,
+    `verified_commit: ${git(['rev-parse', '--short', 'HEAD']) || ''}`,
+    `review_after: ${isoDate(LIMITS.reviewDays)}`,
+    'supersedes: []',
+    '---',
+    '',
+    'Why it matters and the evidence (file:line, PR, incident). Keep under 40 lines.',
+    '',
+  ].join('\n');
+  fs.mkdirSync(cardsDir(), { recursive: true });
+  const file = path.join(cardsDir(), `${id}.md`);
+  fs.writeFileSync(file, text);
+  return `${id} created at memory/cards/${id}.md. Replace the body with the evidence.`;
+}
+
+function setFrontmatterField(text, key, value) {
+  const re = new RegExp(`^${key}:.*$`, 'm');
+  return re.test(text) ? text.replace(re, `${key}: ${value}`) : text.replace(/^---\r?\n/, `---\n${key}: ${value}\n`);
+}
+
+function memVerify(id) {
+  const card = loadCards().find((c) => c.id === id);
+  if (!card) return fail(`no card ${id}`);
+  let text = card.raw.replace(/^last_verified_commit:.*$/m, '');
+  text = setFrontmatterField(text, 'verified_commit', git(['rev-parse', '--short', 'HEAD']) || '');
+  text = setFrontmatterField(text, 'review_after', isoDate(LIMITS.reviewDays));
+  fs.writeFileSync(p(card.file), text.replace(/\n{3,}/g, '\n\n'));
+  const local = readJson(LOCAL_FILE(), {});
+  local.suspectCards = (local.suspectCards || []).filter((x) => x !== id);
+  writeJson(LOCAL_FILE(), local);
+  return `${id} verified at HEAD; next review ${isoDate(LIMITS.reviewDays)}.`;
+}
+
+function trackedFiles() {
+  return lines(git(['ls-files']));
+}
+
+function memCheck() {
+  const errors = [];
+  const warnings = [];
+  const manifest = read(p('memory', 'manifest.md'));
+  if (manifest && manifest.length > LIMITS.manifestChars) {
+    errors.push(`memory/manifest.md is ${manifest.length} chars (limit ${LIMITS.manifestChars})`);
+  }
+  const cards = loadCards();
+  const ids = new Map();
+  const files = trackedFiles();
+  const suspect = [];
+  for (const c of cards) {
+    if (!c.hasFrontmatter) { errors.push(`${c.file}: missing frontmatter`); continue; }
+    if (ids.has(c.id)) errors.push(`${c.file}: duplicate id ${c.id} (also ${ids.get(c.id)})`);
+    ids.set(c.id, c.file);
+    if (!c.summary) errors.push(`${c.file}: summary is required`);
+    if (c.summary.length > LIMITS.summaryChars) errors.push(`${c.file}: summary over ${LIMITS.summaryChars} chars`);
+    const bodyLines = c.body.split(/\r?\n/).filter((l) => l.trim()).length;
+    if (bodyLines > LIMITS.cardBodyLines) errors.push(`${c.file}: body has ${bodyLines} lines (limit ${LIMITS.cardBodyLines})`);
+    if (c.status === 'superseded') continue;
+    if (c.paths.length && files.length && !pathMatches(c.paths, files)) errors.push(`${c.file}: paths ${c.paths.join(', ')} match no tracked file`);
+    if (isExpired(c)) warnings.push(`${c.file}: review due since ${c.reviewAfter}; re-check it, then run mem verify ${c.id}`);
+    if (c.verified && c.paths.length) {
+      const changed = lines(git(['diff', '--name-only', `${c.verified}..HEAD`]));
+      if (changed.length && pathMatches(c.paths, changed)) {
+        suspect.push(c.id);
+        warnings.push(`${c.file}: covered code changed since ${c.verified}; re-check it, then run mem verify ${c.id}`);
+      }
+    }
+  }
+  const active = cards.filter((c) => c.status !== 'superseded');
+  if (active.length > LIMITS.activeCards) errors.push(`${active.length} active cards (limit ${LIMITS.activeCards})`);
+  if (fs.existsSync(p('.agent-arche')) || fs.existsSync(p('memory'))) {
+    const local = readJson(LOCAL_FILE(), {});
+    local.suspectCards = suspect;
+    local.expiredCards = active.filter(isExpired).map((c) => c.id);
+    writeJson(LOCAL_FILE(), local);
+  }
+  return { errors, warnings };
+}
+
+// Moves cards from the pre-1.5 vault folders into memory/cards/.
+function memMigrate() {
+  const moved = [];
+  for (const dir of ['decisions', 'patterns', 'learnings', 'features']) {
+    const from = p('memory', dir);
+    if (!fs.existsSync(from)) continue;
+    for (const file of fs.readdirSync(from).filter((f) => f.endsWith('.md') && !/^(readme|index)\.md$/i.test(f))) {
+      const text = read(path.join(from, file));
+      if (!parseFrontmatter(text)) continue;
+      fs.mkdirSync(cardsDir(), { recursive: true });
+      const target = path.join(cardsDir(), file);
+      if (fs.existsSync(target)) continue;
+      fs.renameSync(path.join(from, file), target);
+      moved.push(`memory/${dir}/${file}`);
+    }
+  }
+  return moved.length ? `Moved ${moved.length} cards into memory/cards/:\n${moved.join('\n')}` : 'Nothing to migrate.';
+}
+
+// ─── checks ──────────────────────────────────────────────────────────────────
+
+// Identifies the exact working tree: HEAD, tracked changes (binary-safe) and untracked files.
+// Returns null when git fails, so callers never cache or trust a partial key.
+function treeKey() {
+  const head = git(['rev-parse', 'HEAD']);
+  const diff = git(['-c', 'core.quotePath=false', 'diff', 'HEAD', '--binary', '--no-ext-diff', '--no-textconv']);
+  const untrackedRaw = git(['-c', 'core.quotePath=false', 'ls-files', '-z', '--others', '--exclude-standard']);
+  if (head === null || diff === null || untrackedRaw === null) return null;
+  const hash = crypto.createHash('sha1').update(head).update('\0').update(diff);
+  for (const f of untrackedRaw.split('\0').filter((x) => x && !x.startsWith('.agent-arche/'))) {
+    hash.update(`\0${f}\0`);
+    try { hash.update(fs.readFileSync(p(f))); } catch { hash.update('missing'); }
+  }
+  return hash.digest('hex');
+}
+
+// Tracked changes only (staged or not). A push sends commits, so the gate needs none of these.
+function trackedChanges() {
+  const out = git(['status', '--porcelain=v1', '--untracked-files=no']);
+  return out === null ? null : lines(out);
+}
+
+function runShell(command, env = {}) {
+  const res = spawnSync(command, { cwd: ROOT, shell: true, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...env } });
+  return { ok: res.status === 0, output: `${res.stdout || ''}\n${res.stderr || ''}` };
+}
+
+function runCheck(full) {
+  const cfg = config();
+  const command = full ? cfg.checks.full || cfg.checks.fast : cfg.checks.fast;
+  if (!command) return { ok: true, skipped: true, message: 'No checks configured (set checks in .agent-arche/config.json).' };
+  const before = treeKey();
+  const local = readJson(LOCAL_FILE(), {});
+  const stampKey = full ? 'fullPassed' : 'fastPassed';
+  if (before && local[stampKey] === before) return { ok: true, cached: true, message: `${command}: passed (unchanged since last run)` };
+  const headBefore = git(['rev-parse', 'HEAD']);
+  const cleanBefore = (trackedChanges() || ['?']).length === 0;
+  const res = runShell(command);
+  if (res.ok) {
+    // Stamp the tree as it is after the run, so check outputs (reports, coverage) do not
+    // invalidate the stamp they just earned.
+    const after = treeKey();
+    const fresh = readJson(LOCAL_FILE(), {});
+    if (after) {
+      fresh[stampKey] = after;
+      if (full) fresh.fastPassed = after;
+    }
+    // The push gate trusts only a full pass on a commit with no tracked changes around it.
+    if (full && cleanBefore && (trackedChanges() || ['?']).length === 0 && git(['rev-parse', 'HEAD']) === headBefore) {
+      fresh.fullPassedHead = headBefore;
+    }
+    writeJson(LOCAL_FILE(), fresh);
+    return { ok: true, message: `${command}: passed` };
+  }
+  return { ok: false, message: `${command} failed:\n${tail(res.output)}` };
+}
+
+// ─── deslop ──────────────────────────────────────────────────────────────────
+
+function deslopState() {
+  return (readJson(STATE_FILE(), {}).deslop) || { status: 'pending', baselineCommit: null, doneDirs: [] };
+}
+
+function saveDeslop(next) {
+  const state = readJson(STATE_FILE(), {});
+  state.deslop = { ...next, updatedAt: new Date().toISOString() };
+  writeJson(STATE_FILE(), state);
+}
+
+const SOURCE_EXT = /\.(ts|tsx|js|jsx|cjs|mjs|py|go|rs|rb|java|kt|swift|cs|php|vue|svelte|astro|c|cc|cpp|h|hpp|scala|ex|exs|dart|lua|sh)$/i;
+const SKIP_DIR = /(^|\/)(\.[^/]+|node_modules|dist|build|out|vendor|\.next|coverage|generated|__generated__|migrations)\//;
+
+function sourceFiles(list) {
+  return list.filter((f) => SOURCE_EXT.test(f) && !SKIP_DIR.test(f) && !/\.min\./.test(f));
+}
+
+function deslopUnits() {
+  const units = new Map();
+  for (const f of sourceFiles(trackedFiles())) {
+    const parts = f.split('/');
+    const unit = parts.length > 2 ? `${parts[0]}/${parts[1]}` : parts.length === 2 ? parts[0] : '.';
+    if (!units.has(unit)) units.set(unit, []);
+    units.get(unit).push(f);
+  }
+  return units;
+}
+
+function deslopStatus() {
+  const s = deslopState();
+  if (s.status === 'done') {
+    const pending = deslopFilesAfterBaseline(s);
+    return `done ${s.baselineCommit}; ${pending.length} changed source file(s) since then`;
+  }
+  const units = deslopUnits();
+  const done = s.doneDirs || [];
+  return `${done.length ? 'in-progress' : 'pending'}: ${done.length}/${units.size} directories cleaned`;
+}
+
+function deslopFilesAfterBaseline(s) {
+  let ref = s.baselineCommit;
+  if (ref && git(['merge-base', '--is-ancestor', ref, 'HEAD']) === null) {
+    ref = git(['merge-base', ref, 'HEAD']);
+  }
+  return sourceFiles(changedSince(ref));
+}
+
+function deslopFiles() {
+  const s = deslopState();
+  if (s.status === 'done') {
+    const files = deslopFilesAfterBaseline(s);
+    return files.length
+      ? `Changed since the last deslop (${s.baselineCommit}):\n${files.join('\n')}\nWhen clean, run: deslop mark --changed`
+      : 'Nothing to clean: no source changes since the last deslop.';
+  }
+  const done = new Set(s.doneDirs || []);
+  const next = [...deslopUnits()].find(([unit]) => !done.has(unit));
+  if (!next) return 'Every directory is cleaned. Run: deslop mark --done';
+  const [unit, files] = next;
+  const shown = files.slice(0, 150);
+  return `First pass, next directory: ${unit} (${files.length} files)\n${shown.join('\n')}${files.length > shown.length ? `\n… ${files.length - shown.length} more` : ''}\nWhen clean, run: deslop mark ${unit}`;
+}
+
+function deslopMark(arg) {
+  const s = deslopState();
+  const head = git(['rev-parse', '--short', 'HEAD']);
+  if (arg === '--done' || arg === '--changed') {
+    saveDeslop({ status: 'done', baselineCommit: head, doneDirs: [] });
+    return `Deslop baseline set to ${head}. Commit .agent-arche/state.json with the cleanup.`;
+  }
+  if (!arg) return fail('usage: deslop mark <dir> | --done | --changed');
+  const doneDirs = [...new Set([...(s.doneDirs || []), arg])];
+  const units = deslopUnits();
+  if ([...units.keys()].every((u) => doneDirs.includes(u))) {
+    saveDeslop({ status: 'done', baselineCommit: head, doneDirs: [] });
+    return `All ${units.size} directories cleaned. Baseline set to ${head}.`;
+  }
+  saveDeslop({ status: 'in-progress', baselineCommit: null, doneDirs });
+  return `Marked ${arg}. ${doneDirs.length}/${units.size} directories cleaned.`;
+}
+
+// ─── hooks ───────────────────────────────────────────────────────────────────
+
+function readStdin() {
+  try { return JSON.parse(fs.readFileSync(0, 'utf8') || '{}'); } catch { return {}; }
+}
+
+function emit(obj) { process.stdout.write(JSON.stringify(obj)); }
+
+function context(event, text) {
+  if (!text) return emit({});
+  return emit({ hookSpecificOutput: { hookEventName: event, additionalContext: text } });
+}
+
+const ARCHE_CMD = `node .${PLATFORM}/arche/arche.cjs`;
+
+const ROUTING = {
+  claude: 'Delegate to subagents only when it saves main context: Explore for wide searches or reading many files; test-runner for test/build runs with long output; reviewer for diff-review or thermo-nuclear-code-quality-review in a fresh context. Do short lookups and all implementation yourself. Run independent tool calls and subagents in parallel.',
+  codex: 'Spawn subagents only when it saves main context: explorer for wide searches or reading many files; test-runner for test/build runs with long output; reviewer for diff-review or thermo-nuclear-code-quality-review in a fresh context. Do short lookups and all implementation yourself. Run independent reads in parallel.',
+};
+
+function rememberSessionStart(input) {
+  if (!input.session_id || !fs.existsSync(p('.git'))) return;
+  const local = readJson(LOCAL_FILE(), {});
+  const starts = local.sessionStart || {};
+  if (starts[input.session_id]) return;
+  const keep = Object.entries(starts).slice(-9);
+  const key = treeKey();
+  if (!key) return;
+  local.sessionStart = Object.fromEntries([...keep, [input.session_id, key]]);
+  writeJson(LOCAL_FILE(), local);
+}
+
+function hookSessionStart(input) {
+  rememberSessionStart(input);
+  const out = [];
+  if (fs.existsSync(path.join(__dirname, '..', 'agents'))) out.push(ROUTING[PLATFORM]);
+  const cfg = config();
+  if (cfg.checks.fast || cfg.checks.full) {
+    out.push(`Before saying work is done, \`${ARCHE_CMD} check\` must pass (the Stop hook enforces it).`);
+  }
+  const manifest = read(p('memory', 'manifest.md'));
+  if (manifest) {
+    out.push(`Project memory (memory/manifest.md):\n${manifest.trim().slice(0, LIMITS.manifestChars)}`);
+    out.push(`More memory: \`${ARCHE_CMD} mem query "<task>"\`, then \`mem show <ID>\`. Write a card (\`mem add\`) only for a durable decision, constraint, reusable pattern or recurring gotcha that the code does not show.`);
+    const local = readJson(LOCAL_FILE(), {});
+    const stale = new Set([...(local.suspectCards || []), ...loadCards().filter(isExpired).map((c) => c.id)]);
+    if (stale.size) out.push(`${stale.size} memory card(s) need re-checking: ${[...stale].slice(0, 8).join(', ')}.`);
+  }
+  const handoff = p('.agent-arche', 'handoff.md');
+  if (fs.existsSync(handoff)) {
+    const age = (Date.now() - fs.statSync(handoff).mtimeMs) / 86400000;
+    if (age <= LIMITS.handoffDays) out.push('A handoff from an earlier session is at .agent-arche/handoff.md; read it if the task continues that work.');
+  }
+  if (fs.existsSync(path.join(__dirname, '..', 'skills', 'deslop')) || fs.existsSync(p('.agents', 'skills', 'deslop'))) {
+    const s = deslopState();
+    if (s.status !== 'done') out.push('The first deslop pass of this repo is not finished; offer to run the deslop skill when the user has no urgent task.');
+  }
+  context('SessionStart', out.join('\n'));
+}
+
+function hookPrompt(input) {
+  // Sessions resumed or started before the hooks existed get their baseline on the first prompt.
+  rememberSessionStart(input);
+  const prompt = String(input.prompt || '');
+  if (prompt.length < 12 || prompt.startsWith('/') || !fs.existsSync(cardsDir())) return emit({});
+  const files = filesInText(prompt);
+  const hits = rank(loadCards(), prompt, files)
+    .filter((h) => h.pathHit || (h.matched >= 2 && h.coverage >= 0.34))
+    .slice(0, LIMITS.promptHits);
+  if (!hits.length) return emit({});
+  context('UserPromptSubmit', `Possibly relevant project memory (read with \`${ARCHE_CMD} mem show <ID>\` if needed):\n${hits.map((h) => label(h.card)).join('\n')}`);
+}
+
+// ─── command safety ──────────────────────────────────────────────────────────
+// Commands are split into simple commands and each is judged on its own words, so a commit
+// message that mentions "drop database" or a path containing "/s" is not mistaken for an action.
+
+function splitCommands(command) {
+  const out = [];
+  let cur = '';
+  let quote = null;
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+      cur += ch;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      cur += ch;
+    } else if (ch === ';' || ch === '\n' || ch === '&' || ch === '|') {
+      if (cur.trim()) out.push(cur.trim());
+      cur = '';
+    } else cur += ch;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+
+function words(segment) {
+  const out = [];
+  for (const m of segment.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)) out.push(m[1] ?? m[2] ?? m[3]);
+  return out;
+}
+
+// Drops leading env assignments and wrappers (sudo, env, command, exec, time, nohup).
+function commandWords(segment) {
+  const w = words(segment);
+  while (w.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w[0]) || /^(sudo|env|command|exec|time|nohup|doas)$/i.test(w[0]))) {
+    w.shift();
+    while (w.length && /^-/.test(w[0])) w.shift();
+  }
+  return w;
+}
+
+const NARRATING = /^(git|echo|printf|write-host|write-output|gh|glab)$/i;
+const UNIX_ROOT = /^(?:\/|\/\*|~|~\/|~\/\*|\$HOME|\$HOME\/|\$HOME\/\*|\$\{HOME\}\/?\*?)$/;
+const WIN_ROOT = /^(?:[a-z]:\\?\*?|[a-z]:\/\*?|\\\\[^\\]+\\[^\\]+\\?\*?)$/i;
+
+function destructiveReason(segment) {
+  const w = commandWords(segment);
+  const cmd = (w[0] || '').toLowerCase().replace(/\.exe$/, '');
+  const args = w.slice(1);
+  const lower = args.map((a) => a.toLowerCase());
+  const shortFlags = lower.filter((a) => /^-[a-z]+$/.test(a)).join('');
+  if (cmd === 'rm') {
+    const recursive = /r/.test(shortFlags) || lower.includes('--recursive') || lower.includes('-recurse');
+    const targets = args.filter((a) => !a.startsWith('-'));
+    if (recursive && targets.some((t) => UNIX_ROOT.test(t) || WIN_ROOT.test(t))) return 'recursive deletion of a filesystem root or home directory';
+  }
+  if (['remove-item', 'ri', 'del', 'erase', 'rd', 'rmdir', 'rm'].includes(cmd)) {
+    const recursive = lower.some((a) => /^-r(ecurse)?$/.test(a) || a === '/s');
+    const targets = args.filter((a) => !/^[-/]/.test(a) || /^\/\*?$/.test(a));
+    if (recursive && targets.some((t) => WIN_ROOT.test(t))) return 'recursive deletion of a Windows drive or share root';
+  }
+  if (/^mkfs(\.\w+)?$/.test(cmd) || (cmd === 'dd' && lower.some((a) => a.startsWith('of=/dev/')))) return 'formatting or overwriting a block device';
+  if (cmd === 'chmod' && lower.includes('777') && args.some((a) => a === '/')) return 'world-writable permissions on a filesystem root';
+  if (cmd === 'git' && lower.includes('push')) {
+    const after = lower.slice(lower.indexOf('push') + 1);
+    const force = after.some((a) => a === '--force' || a === '-f' || (/^-[a-z]+$/.test(a) && a.includes('f')) || (/^\+[^\s]/.test(a)));
+    if (force) return 'force-pushing (use --force-with-lease if it is really needed, and ask first)';
+  }
+  if (cmd === 'docker' || cmd === 'docker-compose') {
+    const s = lower.join(' ');
+    if (/\bvolume\s+(rm|prune)\b/.test(s) || (/\bsystem\s+prune\b/.test(s) && /--volumes\b/.test(s))
+      || (/\bdown\b/.test(s) && (lower.includes('-v') || lower.includes('--volumes')))) return 'removing Docker volumes';
+  }
+  if (!NARRATING.test(cmd) && /\bdrop\s+(database|schema)\b/i.test(segment)) return 'dropping a database or schema';
+  return null;
+}
+
+const PIPE_EXEC = /\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b[^|\r\n]*\|\s*(?:sudo(?:\s+-\S+)*\s+)?(?:bash|sh|zsh|dash|pwsh|powershell|iex|invoke-expression)\b/i;
+const SECRET_FILE = /(?:^|[\s"'=:\/\\])\.env(?:\.(?!example\b|sample\b|template\b|dist\b)[\w.-]+)?(?=$|[\s"'|;&)])/i;
+const READERS = /^(cat|type|less|more|head|tail|bat|gc|get-content|nl|strings|xxd|od|base64|sed|awk|grep|rg|cut|sort|uniq|diff|cp|copy|scp|curl)$/i;
+const PUSH_CMD = /\bgit\b(?:\s+-[cC]\s+\S+)*\s+push\b|\bgh\s+pr\s+create\b/i;
+
+function destructive(command) {
+  if (PIPE_EXEC.test(command)) return 'download-and-execute pipeline';
+  for (const segment of splitCommands(command)) {
+    const reason = destructiveReason(segment);
+    if (reason) return reason;
+  }
+  return null;
+}
+
+function readsSecret(command) {
+  if (/\bgit\s+show\s+\S*:(?:\S*\/)?\.env(?!\.(example|sample|template|dist)\b)/i.test(command)) return true;
+  return splitCommands(command).some((segment) => {
+    const w = commandWords(segment);
+    if (!READERS.test(w[0] || '')) return false;
+    // cp/copy only leak when the .env is the source (first non-flag argument).
+    if (/^(cp|copy|scp)$/i.test(w[0])) return SECRET_FILE.test(` ${w.slice(1).filter((a) => !a.startsWith('-'))[0] || ''}`);
+    return w.slice(1).some((a) => SECRET_FILE.test(` ${a}`));
+  });
+}
+
+function deny(reason) {
+  emit({
+    systemMessage: `agent-arche blocked: ${reason}`,
+    hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason },
+  });
+}
+
+function hookPreTool(input) {
+  const tool = String(input.tool_name || '');
+  const command = String((input.tool_input && (input.tool_input.command || input.tool_input.cmd)) || '');
+  if (!command || !/^(Bash|PowerShell|shell|exec_command|local_shell|unified_exec)$/i.test(tool)) return emit({});
+  const reason = destructive(command);
+  if (reason) return deny(`${reason}. Use a narrower, reversible command, or ask the user to run it.`);
+  if (readsSecret(command)) return deny('reading a .env file. Secrets stay out of the context; read .env.example instead.');
+  if (PUSH_CMD.test(command) && config().checks.full) {
+    const changes = trackedChanges();
+    if (changes === null || changes.length) {
+      return deny('uncommitted changes. Commit or stash them, then run the full check, so the gate checks exactly what is pushed.');
+    }
+    if (readJson(LOCAL_FILE(), {}).fullPassedHead !== git(['rev-parse', 'HEAD'])) {
+      return deny(`the local CI gate has not passed on this commit. Run \`${ARCHE_CMD} check --full\` and fix every failure first.`);
+    }
+  }
+  return emit({});
+}
+
+// Claude edit tools carry file_path; a Codex apply_patch carries the patch text.
+function editedFiles(input) {
+  const ti = input.tool_input || {};
+  const direct = ti.file_path || ti.path || ti.notebook_path;
+  if (direct) return [direct];
+  const patch = typeof ti === 'string' ? ti : String(ti.input || ti.patch || ti.command || '');
+  return [...patch.matchAll(/^\*\*\* (?:Update|Add) File: (.+)$/gm)].map((m) => m[1].trim());
+}
+
+function hookPostEdit(input) {
+  const cfg = config();
+  if (!cfg.checks.file) return emit({});
+  const failures = [];
+  for (const file of editedFiles(input)) {
+    const rel = path.relative(ROOT, path.resolve(ROOT, file)).replace(/\\/g, '/');
+    // Only plain path characters reach the shell, so a crafted file name cannot inject commands.
+    if (rel.startsWith('..') || !/^[\w./@+-]+$/.test(rel) || !SOURCE_EXT.test(rel) || !fs.existsSync(p(rel))) continue;
+    const res = runShell(cfg.checks.file.replaceAll('{file}', rel));
+    if (!res.ok) failures.push(`${rel}:\n${tail(res.output, 20)}`);
+  }
+  if (!failures.length) return emit({});
+  const reason = `Lint/format failed. Fix before continuing:\n${failures.join('\n')}`;
+  return emit({ decision: 'block', reason, hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: reason } });
+}
+
+function hookStop(input) {
+  const local = readJson(LOCAL_FILE(), {});
+  const session = String(input.session_id || 'default');
+  // Consecutive blocks only: a pass resets the count, so later tasks in a long session are
+  // still gated, and a pre-existing failure can hold a session at most three times in a row.
+  const counts = local.stopBlocks || {};
+  const blocks = counts[session] || 0;
+  const setCount = (n) => {
+    const fresh = readJson(LOCAL_FILE(), {});
+    const next = { ...(fresh.stopBlocks || {}) };
+    if (n) next[session] = n; else delete next[session];
+    fresh.stopBlocks = Object.fromEntries(Object.entries(next).slice(-10));
+    writeJson(LOCAL_FILE(), fresh);
+  };
+  const block = (reason) => {
+    setCount(blocks + 1);
+    return emit({ decision: 'block', reason });
+  };
+  const pass = () => {
+    if (blocks) setCount(0);
+    return emit({});
+  };
+  if (blocks >= LIMITS.stopBlocks) {
+    setCount(0);
+    return emit({});
+  }
+
+  // Gate only sessions that changed the code: a Q&A session in a repo with old failures passes.
+  // Without a recorded start (hooks installed mid-session), there is nothing to compare: skip.
+  const startKey = local.sessionStart && local.sessionStart[session];
+  if (!startKey || startKey === treeKey()) return pass();
+  const dirty = workingTreeFiles();
+
+  const result = runCheck(false);
+  if (!result.ok) return block(`${result.message}\nFix these, then finish. If a failure was there before your change, prove it and tell the user.`);
+
+  if (dirty.some((f) => f.startsWith('memory/'))) {
+    const mem = memCheck();
+    if (mem.errors.length) return block(`Memory check failed:\n${mem.errors.join('\n')}`);
+  }
+
+  const s = deslopState();
+  const remindedFor = local.deslopReminded || '';
+  if (s.status === 'done' && remindedFor !== session) {
+    const files = deslopFilesAfterBaseline(s).filter((f) => dirty.includes(f));
+    if (files.length) {
+      const fresh = readJson(LOCAL_FILE(), {});
+      fresh.deslopReminded = session;
+      writeJson(LOCAL_FILE(), fresh);
+      return block(`Run the deslop skill on the source files you changed (${files.slice(0, 10).join(', ')}${files.length > 10 ? ', …' : ''}), then \`${ARCHE_CMD} deslop mark --changed\`.`);
+    }
+  }
+  return pass();
+}
+
+function hookPreCompact() {
+  process.stdout.write([
+    'Keep: the current task and its acceptance criteria; decisions made and why; files changed and still to change;',
+    'exact failing commands with their key error lines; open questions for the user; the next step.',
+    'Drop: file contents that can be re-read, passing test output, exploration dead ends.',
+  ].join(' '));
+}
+
+// ─── CLI ─────────────────────────────────────────────────────────────────────
+
+function fail(message) {
+  process.stderr.write(`${message}\n`);
+  process.exitCode = 1;
+  return null;
+}
+
+function flag(args, name) {
+  const i = args.indexOf(name);
+  return i >= 0 ? args[i + 1] : undefined;
+}
+
+const HELP = `agent-arche runtime
+  mem query "<task>" [--paths a,b]   top memory cards for a task
+  mem show <ID>                      print a card
+  mem add <kind> "<summary>" [--paths globs] [--tags t] [--force]
+  mem verify <ID>                    mark a card re-checked at HEAD
+  mem check                          validate cards
+  mem migrate                        move pre-1.5 vault cards into memory/cards/
+  check [--full]                     run configured project checks; prints failures only
+  changed                            files changed on this branch
+  deslop status | files | mark <dir>|--done|--changed
+  config                             show effective config
+  hook <session-start|prompt|pre-tool|post-edit|stop|pre-compact>`;
+
+function main(argv) {
+  const [cmd, sub, ...rest] = argv;
+  if (cmd === 'hook') {
+    const input = readStdin();
+    if (input.cwd && !process.env.CLAUDE_PROJECT_DIR) ROOT = findRoot(input.cwd);
+    try {
+      ({
+        'session-start': hookSessionStart,
+        prompt: hookPrompt,
+        'pre-tool': hookPreTool,
+        'post-edit': hookPostEdit,
+        stop: hookStop,
+        'pre-compact': hookPreCompact,
+      }[sub] || (() => emit({})))(input);
+    } catch (error) {
+      // A hook bug must never wedge the session, except the safety gate, which fails closed.
+      if (sub === 'pre-tool') deny(`safety hook error (${error.message}); retry or ask the user.`);
+      else emit({});
+    }
+    return;
+  }
+  const out = (text) => { if (text) process.stdout.write(`${text}\n`); };
+  switch (cmd) {
+    case 'mem': {
+      if (sub === 'query') return out(memQuery([rest[0], ...rest.slice(1).filter((a) => !a.startsWith('--'))].filter(Boolean).join(' '), (flag(rest, '--paths') || '').split(',').filter(Boolean)));
+      if (sub === 'show') {
+        const card = loadCards().find((c) => c.id === rest[0]);
+        return card ? out(card.raw.trim()) : fail(`no card ${rest[0]}`);
+      }
+      if (sub === 'add') return out(memAdd(rest[0], rest[1], { paths: flag(rest, '--paths'), tags: flag(rest, '--tags'), force: rest.includes('--force') }));
+      if (sub === 'verify') return out(memVerify(rest[0]));
+      if (sub === 'migrate') return out(memMigrate());
+      if (sub === 'check') {
+        const { errors, warnings } = memCheck();
+        out([...errors.map((e) => `error: ${e}`), ...warnings.map((w) => `warn: ${w}`)].join('\n') || 'memory ok');
+        if (errors.length) process.exitCode = 1;
+        return undefined;
+      }
+      return fail(HELP);
+    }
+    case 'check': {
+      const res = runCheck(sub === '--full');
+      out(res.message);
+      if (!res.ok) process.exitCode = 1;
+      return undefined;
+    }
+    case 'changed': return out(branchChanged().join('\n') || 'No changes.');
+    case 'deslop':
+      if (sub === 'status') return out(deslopStatus());
+      if (sub === 'files') return out(deslopFiles());
+      if (sub === 'mark') return out(deslopMark(rest[0]));
+      return fail(HELP);
+    case 'config': return out(JSON.stringify({ root: ROOT, platform: PLATFORM, base: baseRef(), ...config() }, null, 2));
+    default: return out(HELP);
+  }
+}
+
+if (require.main === module) main(process.argv.slice(2));
+module.exports = { rank, tokens, globToRegex, pathMatches, parseFrontmatter, filesInText, destructive, readsSecret, PUSH_CMD, main };

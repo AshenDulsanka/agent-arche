@@ -1,0 +1,6 @@
+interface:
+  display_name: "Handoff"
+  short_description: "Compact the current conversation into a handoff note so a fresh session can continue unfinished work."
+  default_prompt: "Use $handoff for this task."
+policy:
+  allow_implicit_invocation: false

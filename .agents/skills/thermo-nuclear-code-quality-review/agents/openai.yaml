@@ -1,0 +1,4 @@
+interface:
+  display_name: "Thermo Nuclear Code Quality Review"
+  short_description: "Extremely strict maintainability review of a branch for abstraction quality, file sprawl and spaghetti growth."
+  default_prompt: "Use $thermo-nuclear-code-quality-review for this task."

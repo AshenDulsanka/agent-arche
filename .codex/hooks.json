@@ -1,0 +1,84 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|clear|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$(git rev-parse --show-toplevel)/.codex/arche/arche.cjs\" hook session-start",
+            "commandWindows": "node .codex/arche/arche.cjs hook session-start",
+            "timeout": 10,
+            "additionalContextLimit": 1500
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$(git rev-parse --show-toplevel)/.codex/arche/arche.cjs\" hook prompt",
+            "commandWindows": "node .codex/arche/arche.cjs hook prompt",
+            "timeout": 5,
+            "additionalContextLimit": 400
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash|shell|exec_command|local_shell|unified_exec",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$(git rev-parse --show-toplevel)/.codex/arche/arche.cjs\" hook pre-tool",
+            "commandWindows": "node .codex/arche/arche.cjs hook pre-tool",
+            "timeout": 10,
+            "statusMessage": "Checking command safety"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "apply_patch|Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$(git rev-parse --show-toplevel)/.codex/arche/arche.cjs\" hook post-edit",
+            "commandWindows": "node .codex/arche/arche.cjs hook post-edit",
+            "timeout": 120,
+            "additionalContextLimit": 800
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$(git rev-parse --show-toplevel)/.codex/arche/arche.cjs\" hook stop",
+            "commandWindows": "node .codex/arche/arche.cjs hook stop",
+            "timeout": 900,
+            "statusMessage": "Running project checks"
+          }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$(git rev-parse --show-toplevel)/.codex/arche/arche.cjs\" hook pre-compact",
+            "commandWindows": "node .codex/arche/arche.cjs hook pre-compact",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

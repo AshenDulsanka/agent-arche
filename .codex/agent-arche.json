@@ -1,0 +1,23 @@
+{
+  "version": "1.5.0",
+  "installedAt": "2026-12-08T14:08:41.182Z",
+  "source": "AshenDulsanka/agent-arche",
+  "sourceType": "npm",
+  "scope": "subagents",
+  "platform": "codex",
+  "hash": "sha512-BmMA9Ce/XCu9oloUjGqEpxkQ0dqYybrsNpu8LgYXLQH9AaS6hNGQ21//pMSWRFNSIdgCwOMfDfkSCs/iI19jFg==",
+  "selectedSkills": [
+    "implement",
+    "tdd",
+    "diagnosing-bugs",
+    "deslop",
+    "diff-review",
+    "thermo-nuclear-code-quality-review",
+    "security-audit",
+    "git",
+    "handoff",
+    "karpathy-guidelines",
+    "codebase-design",
+    "writing"
+  ]
+}

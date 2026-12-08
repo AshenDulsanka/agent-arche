@@ -1,0 +1,4 @@
+interface:
+  display_name: "Git"
+  short_description: "Branch, commit and pull request conventions and safe Git hygiene."
+  default_prompt: "Use $git for this task."

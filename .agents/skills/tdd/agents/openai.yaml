@@ -1,0 +1,4 @@
+interface:
+  display_name: "Tdd"
+  short_description: "Test-first red-green loop for behavior changes and bug fixes."
+  default_prompt: "Use $tdd for this task."

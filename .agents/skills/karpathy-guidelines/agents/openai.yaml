@@ -1,0 +1,4 @@
+interface:
+  display_name: "Karpathy Guidelines"
+  short_description: "Guardrails against common LLM coding mistakes."
+  default_prompt: "Use $karpathy-guidelines for this task."

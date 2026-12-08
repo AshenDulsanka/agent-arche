@@ -1,0 +1,35 @@
+# agent-arche: project Codex config. Token-lean defaults; edit freely.
+approval_policy = "on-request"
+sandbox_mode = "workspace-write"
+web_search = "cached"
+model_verbosity = "low"
+model_reasoning_summary = "concise"
+tool_output_token_limit = 6000
+# Compact when the conversation reaches half of the model's context window.
+model_post_turn_compact_threshold_percent = 50
+
+[agents]
+max_concurrent_threads_per_session = 3
+default_subagent_reasoning_effort = "low"
+
+[tools.web_search]
+context_size = "low"
+
+# Optional MCP servers, off by default. Each enabled server adds tool schemas to every request.
+[mcp_servers.context7]
+command = "npx"
+args = ["-y", "@upstash/context7-mcp"]
+enabled = false
+tool_timeout_sec = 60
+
+[mcp_servers.playwright]
+command = "npx"
+args = ["-y", "@playwright/mcp@latest"]
+enabled = false
+startup_timeout_sec = 20
+tool_timeout_sec = 60
+
+[mcp_servers.github]
+url = "https://api.githubcopilot.com/mcp/"
+bearer_token_env_var = "GITHUB_PAT_TOKEN"
+enabled = false

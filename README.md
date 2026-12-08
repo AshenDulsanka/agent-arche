@@ -68,18 +68,18 @@ flowchart LR
 
 ## Skills
 
-Model-invoked skills load when their description matches the task. Manual skills (✋) run only when you invoke them (`/name` in Claude Code, `$name` in Codex), so their descriptions take no context until then.
+Automatic skills load when their description matches the task. Manual skills run only when you invoke them (`/name` in Claude Code, `$name` in Codex), so their descriptions take no context until then.
 
-| Area | Skills |
-|---|---|
-| Build | `implement`, `tdd`, `diagnosing-bugs`, `deslop`, `blast-radius`, `correct` |
-| Review | `diff-review`, `thermo-nuclear-code-quality-review`, `security-audit` |
-| Planning | `wayfinder` ✋, `grilling` ✋, `domain-modeling`, `to-spec` ✋, `to-tickets` ✋, `reframe` ✋, `figure-it-out` ✋, `how` ✋ |
-| Architecture | `codebase-design`, `improve-codebase-architecture` ✋ |
-| Design | `design`, `motion`, `design-review`, `ui-workbench` ✋, `taste` ✋ |
-| Writing and setup | `writing`, `project-startup` ✋, `migrate-oxlint-config` ✋, `automate-me` ✋ |
-| Domain | `postgres-patterns`, `seo` |
-| Delivery | `git`, `handoff` ✋, `karpathy-guidelines` |
+| Area | Automatic | Manual |
+|---|---|---|
+| Build | `implement`, `tdd`, `diagnosing-bugs`, `deslop`, `blast-radius`, `correct` | |
+| Review | `diff-review`, `thermo-nuclear-code-quality-review`, `security-audit` | |
+| Planning | `domain-modeling` | `wayfinder`, `grilling`, `to-spec`, `to-tickets`, `reframe`, `figure-it-out`, `how` |
+| Architecture | `codebase-design` | `improve-codebase-architecture` |
+| Design | `design`, `motion`, `design-review` | `ui-workbench`, `taste` |
+| Writing and setup | `writing` | `project-startup`, `migrate-oxlint-config`, `automate-me` |
+| Domain | `postgres-patterns`, `seo` | |
+| Delivery | `git`, `karpathy-guidelines` | `handoff` |
 
 Every project is recommended the build, review, delivery and writing core; frontend projects add the design set; greenfield projects add `project-startup` and the planning set.
 

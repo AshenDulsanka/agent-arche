@@ -231,20 +231,21 @@ async function resolveUpdate(cwd: string, requestedPlatform?: Platform, yes = fa
   const detected = installs.find((install) => install.meta.platform === platform);
   if (!detected) return null;
 
-  const status = spinner();
-  status.start("Checking the installed version");
-  const latestVersion = await fetchNpmLatestVersion();
-  if (latestVersion && detected.meta.version === latestVersion) {
-    status.stop(`Already up to date (v${latestVersion})`);
+  // Compare with the version being run (npx agent-arche@latest update fetches the newest one).
+  const current = readPackageJson().version;
+  if (detected.meta.version === current) {
+    log.info(`Already on v${current}.`);
     outro("Nothing to update.");
     return null;
   }
-
-  status.stop(
-    latestVersion
-      ? `Updating v${detected.meta.version} → v${latestVersion}`
-      : `Updating v${detected.meta.version}`,
-  );
+  log.step(`Updating v${detected.meta.version} → v${current}`);
+  const latest = await fetchNpmLatestVersion();
+  const newer = (a: string, b: string): boolean => {
+    const [x, y] = [a, b].map((v) => v.split(/[.-]/).slice(0, 3).map(Number));
+    for (let i = 0; i < 3; i += 1) if ((x?.[i] ?? 0) !== (y?.[i] ?? 0)) return (x?.[i] ?? 0) > (y?.[i] ?? 0);
+    return false;
+  };
+  if (latest && newer(latest, current)) log.warn(`v${latest} is on npm; run npx agent-arche@latest update for it.`);
   return detected.meta;
 }
 
@@ -356,13 +357,17 @@ async function generateClaudeMd(cwd: string, yes: boolean): Promise<boolean> {
   return false;
 }
 
-const AGENTS_MD_BLOCK = [
-  "## Agent harness (agent-arche)",
-  "",
-  "- When reporting information to the user, be extremely concise and sacrifice grammar for the sake of concision.",
-  "- Before saying work is done, `node .codex/arche/arche.cjs check` must pass.",
-  "- Delegate to the explorer, test-runner and reviewer agents only when it keeps noisy output out of the main context.",
-].join("\n");
+function agentsMdBlock(scope: InstallScope): string {
+  return [
+    "## Agent harness (agent-arche)",
+    "",
+    "- When reporting information to the user, be extremely concise and sacrifice grammar for the sake of concision.",
+    "- Before saying work is done, `node .codex/arche/arche.cjs check` must pass.",
+    ...(scope === "subagents"
+      ? ["- Delegate to the explorer, test-runner and reviewer agents only when it keeps noisy output out of the main context."]
+      : []),
+  ].join("\n");
+}
 
 export async function runApp({
   force = false,
@@ -391,11 +396,13 @@ export async function runApp({
     scope = existing.scope;
     selectedSkills = existing.selectedSkills;
   } else {
+    if (yes && !platform) throw new Error("--yes needs --platform=claude or --platform=codex.");
     platform = await choosePlatform(platform) ?? undefined;
     if (!platform) return 0;
-    scope = await chooseScope(scope) ?? undefined;
+    scope = await chooseScope(scope ?? (yes ? "skills-memory" : undefined)) ?? undefined;
     if (!scope) return 0;
-    if (!selectedSkills) {
+    // --yes takes the defaults for anything not given on the command line.
+    if (!selectedSkills && !yes) {
       projectType = await chooseProjectType(projectType) ?? undefined;
       if (!projectType) return 0;
       projectStage = await chooseProjectStage(projectStage) ?? undefined;
@@ -437,7 +444,7 @@ export async function runApp({
   const removedLegacy = removeLegacyPaths(cwd, plan.legacyPaths);
   const result = await installPlan(cwd, plan, platform, scope, pkg.version);
   if (plan.agentsMdBlock) {
-    const status = upsertManagedBlock(path.join(cwd, "AGENTS.md"), AGENTS_MD_BLOCK);
+    const status = upsertManagedBlock(path.join(cwd, "AGENTS.md"), agentsMdBlock(scope));
     if (status !== "unchanged") result.results.push({ label: "AGENTS.md", msg: `${status} agent-arche block` });
   }
   if (result.results.length > 0) note(formatResults(result.results), "Installed");

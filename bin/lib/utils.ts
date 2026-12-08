@@ -141,12 +141,13 @@ function mergeJson(base: JsonValue | undefined, incoming: JsonValue): JsonValue 
     for (const [key, value] of Object.entries(incoming)) merged[key] = mergeJson(base[key], value);
     return merged;
   }
-  return incoming;
+  // A value the user already set wins over the shipped default.
+  return base === undefined ? incoming : base;
 }
 
 // Hook groups and env values that earlier agent-arche versions wrote; dropped before merging so an
 // update replaces them instead of leaving dead hooks behind. User hooks are kept.
-const MANAGED_HOOK = /\.claude[\\/](?:hooks[\\/](?:session-start|pre-tool-safety)\.cjs|arche[\\/]arche\.cjs)/;
+const MANAGED_HOOK = /\.(?:claude|codex)[\\/](?:hooks[\\/](?:scripts[\\/])?(?:session-start|pre-tool-safety)\.cjs|arche[\\/]arche\.cjs)/;
 const MANAGED_ENV: Record<string, string> = { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "450000", BASH_MAX_OUTPUT_LENGTH: "15000" };
 
 function stripManaged(value: JsonValue | undefined): JsonValue | undefined {

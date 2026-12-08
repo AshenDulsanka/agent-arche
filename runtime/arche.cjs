@@ -387,20 +387,29 @@ function memMigrate() {
 
 // ─── checks ──────────────────────────────────────────────────────────────────
 
+// Identifies the exact working tree: HEAD, tracked changes (binary-safe) and untracked files.
+// Returns null when git fails, so callers never cache or trust a partial key.
 function treeKey() {
-  const head = git(['rev-parse', 'HEAD']) || '';
-  const diff = git(['diff', 'HEAD']) || '';
-  const untracked = lines(git(['ls-files', '--others', '--exclude-standard'])).filter((f) => !f.startsWith('.agent-arche/'));
-  const hash = crypto.createHash('sha1').update(head).update(diff);
-  for (const f of untracked) {
-    hash.update(f);
-    try { hash.update(fs.readFileSync(p(f))); } catch { /* removed meanwhile */ }
+  const head = git(['rev-parse', 'HEAD']);
+  const diff = git(['-c', 'core.quotePath=false', 'diff', 'HEAD', '--binary', '--no-ext-diff', '--no-textconv']);
+  const untrackedRaw = git(['-c', 'core.quotePath=false', 'ls-files', '-z', '--others', '--exclude-standard']);
+  if (head === null || diff === null || untrackedRaw === null) return null;
+  const hash = crypto.createHash('sha1').update(head).update('\0').update(diff);
+  for (const f of untrackedRaw.split('\0').filter((x) => x && !x.startsWith('.agent-arche/'))) {
+    hash.update(`\0${f}\0`);
+    try { hash.update(fs.readFileSync(p(f))); } catch { hash.update('missing'); }
   }
   return hash.digest('hex');
 }
 
-function runShell(command) {
-  const res = spawnSync(command, { cwd: ROOT, shell: true, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+// Tracked changes only (staged or not). A push sends commits, so the gate needs none of these.
+function trackedChanges() {
+  const out = git(['status', '--porcelain=v1', '--untracked-files=no']);
+  return out === null ? null : lines(out);
+}
+
+function runShell(command, env = {}) {
+  const res = spawnSync(command, { cwd: ROOT, shell: true, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...env } });
   return { ok: res.status === 0, output: `${res.stdout || ''}\n${res.stderr || ''}` };
 }
 
@@ -408,15 +417,26 @@ function runCheck(full) {
   const cfg = config();
   const command = full ? cfg.checks.full || cfg.checks.fast : cfg.checks.fast;
   if (!command) return { ok: true, skipped: true, message: 'No checks configured (set checks in .agent-arche/config.json).' };
-  const key = treeKey();
+  const before = treeKey();
   const local = readJson(LOCAL_FILE(), {});
   const stampKey = full ? 'fullPassed' : 'fastPassed';
-  if (local[stampKey] === key) return { ok: true, cached: true, message: `${command}: passed (unchanged since last run)` };
+  if (before && local[stampKey] === before) return { ok: true, cached: true, message: `${command}: passed (unchanged since last run)` };
+  const headBefore = git(['rev-parse', 'HEAD']);
+  const cleanBefore = (trackedChanges() || ['?']).length === 0;
   const res = runShell(command);
   if (res.ok) {
+    // Stamp the tree as it is after the run, so check outputs (reports, coverage) do not
+    // invalidate the stamp they just earned.
+    const after = treeKey();
     const fresh = readJson(LOCAL_FILE(), {});
-    fresh[stampKey] = key;
-    if (full) fresh.fastPassed = key;
+    if (after) {
+      fresh[stampKey] = after;
+      if (full) fresh.fastPassed = after;
+    }
+    // The push gate trusts only a full pass on a commit with no tracked changes around it.
+    if (full && cleanBefore && (trackedChanges() || ['?']).length === 0 && git(['rev-parse', 'HEAD']) === headBefore) {
+      fresh.fullPassedHead = headBefore;
+    }
     writeJson(LOCAL_FILE(), fresh);
     return { ok: true, message: `${command}: passed` };
   }
@@ -532,7 +552,9 @@ function rememberSessionStart(input) {
   const starts = local.sessionStart || {};
   if (starts[input.session_id]) return;
   const keep = Object.entries(starts).slice(-9);
-  local.sessionStart = Object.fromEntries([...keep, [input.session_id, treeKey()]]);
+  const key = treeKey();
+  if (!key) return;
+  local.sessionStart = Object.fromEntries([...keep, [input.session_id, key]]);
   writeJson(LOCAL_FILE(), local);
 }
 
@@ -565,6 +587,8 @@ function hookSessionStart(input) {
 }
 
 function hookPrompt(input) {
+  // Sessions resumed or started before the hooks existed get their baseline on the first prompt.
+  rememberSessionStart(input);
   const prompt = String(input.prompt || '');
   if (prompt.length < 12 || prompt.startsWith('/') || !fs.existsSync(cardsDir())) return emit({});
   const files = filesInText(prompt);
@@ -575,18 +599,107 @@ function hookPrompt(input) {
   context('UserPromptSubmit', `Possibly relevant project memory (read with \`${ARCHE_CMD} mem show <ID>\` if needed):\n${hits.map((h) => label(h.card)).join('\n')}`);
 }
 
-const DESTRUCTIVE = [
-  ['recursive deletion of a filesystem root or home directory', /\brm\s+(?:-[a-z]*\s+)*-[a-z]*(?:r[a-z]*f|f[a-z]*r)[a-z]*\s+(?:--\s+)?(?:\/|~|\$HOME)\/?(?:\*)?(?:\s|$|;|&)/i],
-  ['formatting or overwriting a block device', /\b(?:mkfs(?:\.\w+)?\b|dd\s+[^\r\n]*\bof=\/dev\/)/i],
-  ['download-and-execute pipeline', /\b(?:curl|wget|iwr|invoke-webrequest)\b[^|\r\n]*\|\s*(?:sudo\s+)?(?:bash|sh|zsh|pwsh|powershell|iex|invoke-expression)\b/i],
-  ['dropping a database or schema', /\bdrop\s+(?:database|schema)\b/i],
-  ['world-writable permissions on a filesystem root', /\bchmod\s+(?:-r\s+)?777\s+\/(?:\s|$)/i],
-  ['recursive deletion of a Windows drive or share root', /\b(?:remove-item|ri|rm|del|erase|rd|rmdir)\b[^\r\n]*(?:-recurse|\/s)[^\r\n]*(?:\b[a-z]:\\?(?:\s|$|\*|")|\\\\[^\\\s]+\\[^\\\s]+\\?(?:\s|$))/i],
-  ['force-pushing', /\bgit\s+push\b[^\r\n;&|]*(?:\s--force(?!-with-lease)\b|\s-f\b)/i],
-  ['removing Docker volumes', /\bdocker\b[^\r\n]*\b(?:volume\s+(?:rm|prune)|system\s+prune[^\r\n]*--volumes|compose\b[^\r\n]*\bdown\b[^\r\n]*\s-v\b)/i],
-];
-const SECRET_READ = /\b(?:cat|type|less|more|head|tail|bat|gc|get-content|nl|strings|xxd|od|base64)\b[^\r\n|;&]*(?:^|[\s"'\/\\])\.env(?:\.(?!example\b|sample\b|template\b)[\w.-]+)?(?=$|[\s"'|;&)])/i;
-const PUSH = /\bgit\s+push\b|\bgh\s+pr\s+create\b/i;
+// ─── command safety ──────────────────────────────────────────────────────────
+// Commands are split into simple commands and each is judged on its own words, so a commit
+// message that mentions "drop database" or a path containing "/s" is not mistaken for an action.
+
+function splitCommands(command) {
+  const out = [];
+  let cur = '';
+  let quote = null;
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+      cur += ch;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      cur += ch;
+    } else if (ch === ';' || ch === '\n' || ch === '&' || ch === '|') {
+      if (cur.trim()) out.push(cur.trim());
+      cur = '';
+    } else cur += ch;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+
+function words(segment) {
+  const out = [];
+  for (const m of segment.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)) out.push(m[1] ?? m[2] ?? m[3]);
+  return out;
+}
+
+// Drops leading env assignments and wrappers (sudo, env, command, exec, time, nohup).
+function commandWords(segment) {
+  const w = words(segment);
+  while (w.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w[0]) || /^(sudo|env|command|exec|time|nohup|doas)$/i.test(w[0]))) {
+    w.shift();
+    while (w.length && /^-/.test(w[0])) w.shift();
+  }
+  return w;
+}
+
+const NARRATING = /^(git|echo|printf|write-host|write-output|gh|glab)$/i;
+const UNIX_ROOT = /^(?:\/|\/\*|~|~\/|~\/\*|\$HOME|\$HOME\/|\$HOME\/\*|\$\{HOME\}\/?\*?)$/;
+const WIN_ROOT = /^(?:[a-z]:\\?\*?|[a-z]:\/\*?|\\\\[^\\]+\\[^\\]+\\?\*?)$/i;
+
+function destructiveReason(segment) {
+  const w = commandWords(segment);
+  const cmd = (w[0] || '').toLowerCase().replace(/\.exe$/, '');
+  const args = w.slice(1);
+  const lower = args.map((a) => a.toLowerCase());
+  const shortFlags = lower.filter((a) => /^-[a-z]+$/.test(a)).join('');
+  if (cmd === 'rm') {
+    const recursive = /r/.test(shortFlags) || lower.includes('--recursive') || lower.includes('-recurse');
+    const targets = args.filter((a) => !a.startsWith('-'));
+    if (recursive && targets.some((t) => UNIX_ROOT.test(t) || WIN_ROOT.test(t))) return 'recursive deletion of a filesystem root or home directory';
+  }
+  if (['remove-item', 'ri', 'del', 'erase', 'rd', 'rmdir', 'rm'].includes(cmd)) {
+    const recursive = lower.some((a) => /^-r(ecurse)?$/.test(a) || a === '/s');
+    const targets = args.filter((a) => !/^[-/]/.test(a) || /^\/\*?$/.test(a));
+    if (recursive && targets.some((t) => WIN_ROOT.test(t))) return 'recursive deletion of a Windows drive or share root';
+  }
+  if (/^mkfs(\.\w+)?$/.test(cmd) || (cmd === 'dd' && lower.some((a) => a.startsWith('of=/dev/')))) return 'formatting or overwriting a block device';
+  if (cmd === 'chmod' && lower.includes('777') && args.some((a) => a === '/')) return 'world-writable permissions on a filesystem root';
+  if (cmd === 'git' && lower.includes('push')) {
+    const after = lower.slice(lower.indexOf('push') + 1);
+    const force = after.some((a) => a === '--force' || a === '-f' || (/^-[a-z]+$/.test(a) && a.includes('f')) || (/^\+[^\s]/.test(a)));
+    if (force) return 'force-pushing (use --force-with-lease if it is really needed, and ask first)';
+  }
+  if (cmd === 'docker' || cmd === 'docker-compose') {
+    const s = lower.join(' ');
+    if (/\bvolume\s+(rm|prune)\b/.test(s) || (/\bsystem\s+prune\b/.test(s) && /--volumes\b/.test(s))
+      || (/\bdown\b/.test(s) && (lower.includes('-v') || lower.includes('--volumes')))) return 'removing Docker volumes';
+  }
+  if (!NARRATING.test(cmd) && /\bdrop\s+(database|schema)\b/i.test(segment)) return 'dropping a database or schema';
+  return null;
+}
+
+const PIPE_EXEC = /\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b[^|\r\n]*\|\s*(?:sudo(?:\s+-\S+)*\s+)?(?:bash|sh|zsh|dash|pwsh|powershell|iex|invoke-expression)\b/i;
+const SECRET_FILE = /(?:^|[\s"'=:\/\\])\.env(?:\.(?!example\b|sample\b|template\b|dist\b)[\w.-]+)?(?=$|[\s"'|;&)])/i;
+const READERS = /^(cat|type|less|more|head|tail|bat|gc|get-content|nl|strings|xxd|od|base64|sed|awk|grep|rg|cut|sort|uniq|diff|cp|copy|scp|curl)$/i;
+const PUSH_CMD = /\bgit\b(?:\s+-[cC]\s+\S+)*\s+push\b|\bgh\s+pr\s+create\b/i;
+
+function destructive(command) {
+  if (PIPE_EXEC.test(command)) return 'download-and-execute pipeline';
+  for (const segment of splitCommands(command)) {
+    const reason = destructiveReason(segment);
+    if (reason) return reason;
+  }
+  return null;
+}
+
+function readsSecret(command) {
+  if (/\bgit\s+show\s+\S*:(?:\S*\/)?\.env(?!\.(example|sample|template|dist)\b)/i.test(command)) return true;
+  return splitCommands(command).some((segment) => {
+    const w = commandWords(segment);
+    if (!READERS.test(w[0] || '')) return false;
+    // cp/copy only leak when the .env is the source (first non-flag argument).
+    if (/^(cp|copy|scp)$/i.test(w[0])) return SECRET_FILE.test(` ${w.slice(1).filter((a) => !a.startsWith('-'))[0] || ''}`);
+    return w.slice(1).some((a) => SECRET_FILE.test(` ${a}`));
+  });
+}
 
 function deny(reason) {
   emit({
@@ -599,16 +712,16 @@ function hookPreTool(input) {
   const tool = String(input.tool_name || '');
   const command = String((input.tool_input && (input.tool_input.command || input.tool_input.cmd)) || '');
   if (!command || !/^(Bash|PowerShell|shell|exec_command|local_shell|unified_exec)$/i.test(tool)) return emit({});
-  const hit = DESTRUCTIVE.find(([, re]) => re.test(command));
-  if (hit) return deny(`${hit[0]}. Use a narrower, reversible command, or ask the user to run it.`);
-  if (SECRET_READ.test(command)) return deny('reading a .env file. Secrets stay out of the context; read .env.example instead.');
-  if (PUSH.test(command)) {
-    const cfg = config();
-    if (cfg.checks.full) {
-      const local = readJson(LOCAL_FILE(), {});
-      if (local.fullPassed !== treeKey()) {
-        return deny(`the local CI gate has not passed on this exact code. Run \`${ARCHE_CMD} check --full\` and fix every failure first.`);
-      }
+  const reason = destructive(command);
+  if (reason) return deny(`${reason}. Use a narrower, reversible command, or ask the user to run it.`);
+  if (readsSecret(command)) return deny('reading a .env file. Secrets stay out of the context; read .env.example instead.');
+  if (PUSH_CMD.test(command) && config().checks.full) {
+    const changes = trackedChanges();
+    if (changes === null || changes.length) {
+      return deny('uncommitted changes. Commit or stash them, then run the full check, so the gate checks exactly what is pushed.');
+    }
+    if (readJson(LOCAL_FILE(), {}).fullPassedHead !== git(['rev-parse', 'HEAD'])) {
+      return deny(`the local CI gate has not passed on this commit. Run \`${ARCHE_CMD} check --full\` and fix every failure first.`);
     }
   }
   return emit({});
@@ -629,8 +742,9 @@ function hookPostEdit(input) {
   const failures = [];
   for (const file of editedFiles(input)) {
     const rel = path.relative(ROOT, path.resolve(ROOT, file)).replace(/\\/g, '/');
-    if (rel.startsWith('..') || !SOURCE_EXT.test(rel) || !fs.existsSync(p(rel))) continue;
-    const res = runShell(cfg.checks.file.replaceAll('{file}', JSON.stringify(rel)));
+    // Only plain path characters reach the shell, so a crafted file name cannot inject commands.
+    if (rel.startsWith('..') || !/^[\w./@+-]+$/.test(rel) || !SOURCE_EXT.test(rel) || !fs.existsSync(p(rel))) continue;
+    const res = runShell(cfg.checks.file.replaceAll('{file}', rel));
     if (!res.ok) failures.push(`${rel}:\n${tail(res.output, 20)}`);
   }
   if (!failures.length) return emit({});
@@ -641,18 +755,34 @@ function hookPostEdit(input) {
 function hookStop(input) {
   const local = readJson(LOCAL_FILE(), {});
   const session = String(input.session_id || 'default');
-  const blocks = (local.stopBlocks && local.stopBlocks[session]) || 0;
-  const block = (reason) => {
+  // Consecutive blocks only: a pass resets the count, so later tasks in a long session are
+  // still gated, and a pre-existing failure can hold a session at most three times in a row.
+  const counts = local.stopBlocks || {};
+  const blocks = counts[session] || 0;
+  const setCount = (n) => {
     const fresh = readJson(LOCAL_FILE(), {});
-    fresh.stopBlocks = { [session]: blocks + 1 };
+    const next = { ...(fresh.stopBlocks || {}) };
+    if (n) next[session] = n; else delete next[session];
+    fresh.stopBlocks = Object.fromEntries(Object.entries(next).slice(-10));
     writeJson(LOCAL_FILE(), fresh);
+  };
+  const block = (reason) => {
+    setCount(blocks + 1);
     return emit({ decision: 'block', reason });
   };
-  if (blocks >= LIMITS.stopBlocks) return emit({});
+  const pass = () => {
+    if (blocks) setCount(0);
+    return emit({});
+  };
+  if (blocks >= LIMITS.stopBlocks) {
+    setCount(0);
+    return emit({});
+  }
 
   // Gate only sessions that changed the code: a Q&A session in a repo with old failures passes.
+  // Without a recorded start (hooks installed mid-session), there is nothing to compare: skip.
   const startKey = local.sessionStart && local.sessionStart[session];
-  if (startKey && startKey === treeKey()) return emit({});
+  if (!startKey || startKey === treeKey()) return pass();
   const dirty = workingTreeFiles();
 
   const result = runCheck(false);
@@ -674,7 +804,7 @@ function hookStop(input) {
       return block(`Run the deslop skill on the source files you changed (${files.slice(0, 10).join(', ')}${files.length > 10 ? ', …' : ''}), then \`${ARCHE_CMD} deslop mark --changed\`.`);
     }
   }
-  return emit({});
+  return pass();
 }
 
 function hookPreCompact() {
@@ -769,4 +899,4 @@ function main(argv) {
 }
 
 if (require.main === module) main(process.argv.slice(2));
-module.exports = { rank, tokens, globToRegex, pathMatches, parseFrontmatter, filesInText, DESTRUCTIVE, SECRET_READ, main };
+module.exports = { rank, tokens, globToRegex, pathMatches, parseFrontmatter, filesInText, destructive, readsSecret, PUSH_CMD, main };

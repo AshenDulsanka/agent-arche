@@ -13,7 +13,7 @@ npx agent-arche install
 1. **Determinism before judgment.** Anything a tool can decide (lint, types, tests, the CI gate, memory expiry, what still needs cleaning) is a script or a hook, not a prompt. Skills cover only what needs judgment.
 2. **Pay for context once.** Session-start text is small and identical across sessions, so the prompt cache holds. Skills load only when used; skills you invoke by hand cost nothing until you call them.
 3. **Keep noise out of the main thread.** Wide searches, long test logs and reviews go to cheap subagents that return conclusions, not dumps.
-4. **Done means checked.** A session that changed code cannot finish until the project's fast checks pass, and cannot push until the full CI gate passed on that exact code.
+4. **Done means checked.** A session that changed code cannot finish until the project's fast checks pass, and cannot push until the full CI gate passed on that exact commit.
 
 ## Install
 

@@ -32,11 +32,13 @@ function memoryStep(cwd: string): PlanStep {
   return { label: "memory/", src: SOURCE.memory, destDir: path.join(cwd, "memory"), skipIfExists: true };
 }
 
-export function getPlan(platform: Platform, cwd: string, scope: InstallScope, skills: readonly string[]): InstallPlan {
-  return platform === "claude" ? claudePlan(cwd, scope, skills) : codexPlan(cwd, scope, skills);
+// fromV1: the project has an agent-arche 1.x install. Only then are v1 files removed and the
+// v1-managed Codex config replaced; otherwise existing user files are kept.
+export function getPlan(platform: Platform, cwd: string, scope: InstallScope, skills: readonly string[], fromV1 = false): InstallPlan {
+  return platform === "claude" ? claudePlan(cwd, scope, skills, fromV1) : codexPlan(cwd, scope, skills, fromV1);
 }
 
-function claudePlan(cwd: string, scope: InstallScope, skills: readonly string[]): InstallPlan {
+function claudePlan(cwd: string, scope: InstallScope, skills: readonly string[], fromV1: boolean): InstallPlan {
   const dest = path.join(cwd, ".claude");
   const steps: PlanStep[] = skills.map((skill) => ({
     label: `.claude/skills/${skill}/`,
@@ -64,10 +66,10 @@ function claudePlan(cwd: string, scope: InstallScope, skills: readonly string[])
   }
   if (scopeHasMemory(scope)) next.push("Fill memory/manifest.md (max 1200 characters)");
   if (scope === "subagents") next.push("Check the subagents with /agents");
-  return { dest, metaDir: dest, steps, nextSteps: next, selectedSkills: [...skills], legacyPaths: LEGACY_PATHS.claude };
+  return { dest, metaDir: dest, steps, nextSteps: next, selectedSkills: [...skills], legacyPaths: fromV1 ? LEGACY_PATHS.claude : [] };
 }
 
-function codexPlan(cwd: string, scope: InstallScope, skills: readonly string[]): InstallPlan {
+function codexPlan(cwd: string, scope: InstallScope, skills: readonly string[], fromV1: boolean): InstallPlan {
   const dest = path.join(cwd, ".codex");
   const steps: PlanStep[] = skills.map((skill) => ({
     label: `.agents/skills/${skill}/`,
@@ -76,8 +78,9 @@ function codexPlan(cwd: string, scope: InstallScope, skills: readonly string[]):
   }));
   if (scopeHasHooks(scope)) {
     steps.unshift(
-      { label: ".codex/config.toml", src: path.join(SOURCE.codex, "config.toml"), destFile: path.join(dest, "config.toml") },
-      { label: ".codex/hooks.json", src: path.join(SOURCE.codex, "hooks.json"), destFile: path.join(dest, "hooks.json") },
+      // v1 wrote config.toml itself, so a v1 upgrade replaces it; otherwise the user's file stays.
+      { label: ".codex/config.toml", src: path.join(SOURCE.codex, "config.toml"), destFile: path.join(dest, "config.toml"), skipIfExists: !fromV1 },
+      { label: ".codex/hooks.json", src: path.join(SOURCE.codex, "hooks.json"), destFile: path.join(dest, "hooks.json"), mergeJson: true },
       { label: ".codex/arche/arche.cjs", src: SOURCE.runtime, destFile: path.join(dest, "arche", "arche.cjs") },
       ...projectSteps(cwd),
     );
@@ -95,7 +98,7 @@ function codexPlan(cwd: string, scope: InstallScope, skills: readonly string[]):
   }
   if (scopeHasMemory(scope)) next.push("Fill memory/manifest.md (max 1200 characters)");
   return {
-    dest, metaDir: dest, steps, nextSteps: next, selectedSkills: [...skills], legacyPaths: LEGACY_PATHS.codex,
+    dest, metaDir: dest, steps, nextSteps: next, selectedSkills: [...skills], legacyPaths: fromV1 ? LEGACY_PATHS.codex : [],
     agentsMdBlock: scopeHasHooks(scope),
   };
 }

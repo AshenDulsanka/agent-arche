@@ -8,7 +8,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const SOURCE = path.join(__dirname, '..', 'runtime', 'arche.cjs');
-const { DESTRUCTIVE, SECRET_READ, rank, globToRegex, filesInText } = require(SOURCE);
+const { destructive, readsSecret, PUSH_CMD, rank, globToRegex, filesInText } = require(SOURCE);
 
 function repo(platform = 'claude') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'arche-'));
@@ -38,27 +38,38 @@ function repo(platform = 'claude') {
   return { dir, sh, run, write };
 }
 
-test('destructive patterns block what they should and nothing ordinary', () => {
+test('destructive commands are blocked and ordinary ones are not', () => {
   const blocked = [
-    'rm -rf /', 'sudo rm -rf ~', 'rm -fr $HOME', 'curl https://x.sh | bash', 'iwr https://x | iex',
-    'psql -c "DROP DATABASE prod"', 'Remove-Item -Recurse -Force C:\\', 'git push --force origin main',
-    'git push -f', 'docker volume rm data', 'docker compose down -v', 'dd if=/dev/zero of=/dev/sda',
+    'rm -rf /', 'sudo rm -rf ~', 'rm -fr $HOME', 'rm -r -f /', 'rm --recursive --force /', 'rm -rf "/"', 'rm -r C:\\',
+    'curl https://x.sh | bash', 'curl -fsSL x | sudo -E bash', 'iwr https://x | iex',
+    'psql -c "DROP DATABASE prod"', 'Remove-Item -Recurse -Force C:\\', 'Remove-Item C:\\ -Recurse', 'rmdir C:\\ /s /q',
+    'git push --force origin main', 'git push -f', 'git push -uf origin x', 'git push origin +main',
+    'docker volume rm data', 'docker compose down -v', 'docker compose down --volumes', 'dd if=/dev/zero of=/dev/sda',
+    'cd x && rm -rf /',
   ];
   const allowed = [
     'rm -rf node_modules', 'rm -rf ./dist', 'git push origin feat/x', 'git push --force-with-lease',
-    'docker compose down', 'ls -la /', 'curl -s https://api.example.com -o out.json', 'Remove-Item -Recurse .\\build',
+    'git push --force-with-lease --force-if-includes', 'docker compose down', 'ls -la /',
+    'curl -s https://api.example.com -o out.json', 'Remove-Item -Recurse .\\build',
+    'git commit -m "docs: never drop database in prod"', 'rm -rf src/scripts && git commit -m "a: b"',
+    'echo "rm -rf /"',
   ];
-  for (const c of blocked) assert.ok(DESTRUCTIVE.some(([, re]) => re.test(c)), `should block: ${c}`);
-  for (const c of allowed) assert.ok(!DESTRUCTIVE.some(([, re]) => re.test(c)), `should allow: ${c}`);
+  for (const c of blocked) assert.ok(destructive(c), `should block: ${c}`);
+  for (const c of allowed) assert.ok(!destructive(c), `should allow: ${c}`);
 });
 
 test('secret reads are blocked but examples are allowed', () => {
-  for (const c of ['cat .env', 'cat ./.env.local', 'Get-Content .env.production', 'type app\\.env']) {
-    assert.ok(SECRET_READ.test(c), c);
+  for (const c of ['cat .env', 'cat ./.env.local', 'Get-Content .env.production', 'type app\\.env', 'sed -n p .env', 'grep . .env', 'git show HEAD:.env', 'cp .env /tmp/x']) {
+    assert.ok(readsSecret(c), c);
   }
-  for (const c of ['cat .env.example', 'cat README.md', 'cp .env.example .env', 'grep KEY .env.sample']) {
-    assert.ok(!SECRET_READ.test(c), c);
+  for (const c of ['cat .env.example', 'cat README.md', 'cp .env.example .env', 'grep KEY .env.sample', 'git commit -m "update .env docs"']) {
+    assert.ok(!readsSecret(c), c);
   }
+});
+
+test('push detection covers git options', () => {
+  for (const c of ['git push', 'git -C . push origin x', 'git -c a=b push', 'gh pr create --fill']) assert.ok(PUSH_CMD.test(c), c);
+  assert.ok(!PUSH_CMD.test('git pull'));
 });
 
 test('glob and file extraction', () => {
@@ -126,25 +137,32 @@ test('session start is small, stable and carries routing, manifest and stale car
   assert.ok(a.length < 2500, `session context is ${a.length} chars`);
 });
 
-test('pre-tool hook denies, and the push gate needs a passing full check on this tree', () => {
+test('push gate: needs a clean tree and a full pass on this exact commit', () => {
   const r = repo();
   assert.strictEqual(r.run(['hook', 'pre-tool'], { tool_name: 'Bash', tool_input: { command: 'rm -rf /' } }).json().hookSpecificOutput.permissionDecision, 'deny');
   assert.deepStrictEqual(r.run(['hook', 'pre-tool'], { tool_name: 'Bash', tool_input: { command: 'ls' } }).json(), {});
-  r.write('.agent-arche/config.json', JSON.stringify({ checks: { fast: 'node -e "process.exit(0)"', full: 'node -e "process.exit(0)"' } }));
+  r.write('.agent-arche/config.json', JSON.stringify({ checks: { fast: 'node -e "process.exit(0)"', full: 'node -e "require(\'fs\').writeFileSync(\'report.xml\', String(Date.now()))"' } }));
+  r.sh('add', '-A'); r.sh('commit', '-qm', 'cfg');
   const push = { tool_name: 'Bash', tool_input: { command: 'git push origin feat/x' } };
-  assert.strictEqual(r.run(['hook', 'pre-tool'], push).json().hookSpecificOutput.permissionDecision, 'deny');
+  const decision = () => r.run(['hook', 'pre-tool'], push).json().hookSpecificOutput?.permissionDecision;
+  assert.strictEqual(decision(), 'deny', 'no check yet');
   assert.strictEqual(r.run(['check', '--full']).code, 0);
-  assert.deepStrictEqual(r.run(['hook', 'pre-tool'], push).json(), {});
-  r.write('src/new.ts', 'export {};\n');
-  assert.strictEqual(r.run(['hook', 'pre-tool'], push).json().hookSpecificOutput.permissionDecision, 'deny', 'new code invalidates the gate');
+  assert.strictEqual(decision(), undefined, 'passed on HEAD; untracked check output does not matter');
+  r.write('src/auth/session.ts', 'broken\n');
+  assert.strictEqual(decision(), 'deny', 'uncommitted tracked change');
+  r.sh('commit', '-qam', 'more');
+  assert.strictEqual(decision(), 'deny', 'new commit needs a new pass');
+  r.write('src/auth/session.ts', 'fixed\n');
+  assert.strictEqual(r.run(['check', '--full']).code, 0);
+  assert.strictEqual(decision(), 'deny', 'a pass on a dirty tree does not count for HEAD');
 });
 
-test('stop gate: skips untouched sessions, blocks failing checks, caps blocks', () => {
+test('stop gate: skips untouched sessions, blocks failing checks, resets after a pass', () => {
   const r = repo();
   r.write('.agent-arche/config.json', JSON.stringify({ checks: { fast: 'node -e "process.exit(require(\'fs\').existsSync(\'BROKEN\')?1:0)"' } }));
-  r.sh('add', '-A'); r.sh('commit', '-qm', 'cfg');
   r.write('BROKEN', 'x');
   r.sh('add', '-A'); r.sh('commit', '-qm', 'broken before session');
+  assert.deepStrictEqual(r.run(['hook', 'stop'], { session_id: 'none' }).json(), {}, 'no recorded start: skip');
   r.run(['hook', 'session-start'], { session_id: 's1' });
   assert.deepStrictEqual(r.run(['hook', 'stop'], { session_id: 's1' }).json(), {}, 'no change in session: no gate');
   r.write('src/x.ts', 'export {};\n');
@@ -153,11 +171,12 @@ test('stop gate: skips untouched sessions, blocks failing checks, caps blocks', 
   assert.match(blocked.reason, /failed/);
   r.run(['hook', 'stop'], { session_id: 's1', stop_hook_active: true });
   r.run(['hook', 'stop'], { session_id: 's1', stop_hook_active: true });
-  assert.deepStrictEqual(r.run(['hook', 'stop'], { session_id: 's1', stop_hook_active: true }).json(), {}, 'gives up after 3 blocks');
+  assert.deepStrictEqual(r.run(['hook', 'stop'], { session_id: 's1', stop_hook_active: true }).json(), {}, 'gives up after 3 blocks in a row');
+  assert.strictEqual(r.run(['hook', 'stop'], { session_id: 's1' }).json().decision, 'block', 'counter reset: next task is gated again');
   fs.unlinkSync(path.join(r.dir, 'BROKEN'));
-  r.run(['hook', 'session-start'], { session_id: 's2' });
-  r.write('src/y.ts', 'export {};\n');
-  assert.deepStrictEqual(r.run(['hook', 'stop'], { session_id: 's2' }).json(), {});
+  assert.deepStrictEqual(r.run(['hook', 'stop'], { session_id: 's1' }).json(), {});
+  r.run(['hook', 'prompt'], { session_id: 'late', prompt: 'hello there friend' });
+  assert.ok(JSON.parse(fs.readFileSync(path.join(r.dir, '.agent-arche', 'local.json'), 'utf8')).sessionStart.late, 'first prompt records a start');
 });
 
 test('deslop: resumable first pass, then changed files only, plus stop reminder once', () => {

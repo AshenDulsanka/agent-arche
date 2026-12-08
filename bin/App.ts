@@ -413,8 +413,9 @@ export async function runApp({
   selectedSkills = await chooseSkills(projectType ?? "general", projectStage ?? "established", selectedSkills, yes) ?? undefined;
   if (!selectedSkills || selectedSkills.length === 0) return 0;
 
-  const plan = getPlan(platform, cwd, scope, selectedSkills);
-  const existing = readMeta(plan.metaDir);
+  const existing = readMeta(path.join(cwd, platform === "claude" ? ".claude" : ".codex"));
+  const fromV1 = Boolean(existing && Number(existing.version.split(".")[0]) < 2);
+  const plan = getPlan(platform, cwd, scope, selectedSkills, fromV1);
   if (
     existing
     && existing.platform === platform
@@ -451,7 +452,7 @@ export async function runApp({
   if (result.missing.length > 0) log.warn(`Skipped missing sources: ${result.missing.join(", ")}`);
   if (!result.hash) log.warn("Package integrity could not be fetched (offline or unpublished).");
 
-  const removed = [...removeRetiredSkills(cwd, platform), ...removedLegacy];
+  const removed = [...(fromV1 ? removeRetiredSkills(cwd, platform) : []), ...removedLegacy];
   if (removed.length > 0) log.info(`Removed files from earlier versions: ${removed.join(", ")}`);
   if (fs.existsSync(path.join(cwd, "memory", "decisions")) || fs.existsSync(path.join(cwd, "memory", "learnings"))) {
     log.info(`Old memory layout found. Run: node .${platform}/arche/arche.cjs mem migrate`);

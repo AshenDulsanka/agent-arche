@@ -35,7 +35,7 @@ One Node script with no dependencies, installed at `.claude/arche/arche.cjs` (Cl
 
 - SessionStart: manifest, stale-card count, handoff pointer, one routing line for subagents.
 - UserPromptSubmit: up to 3 matching memory summaries, only above a score threshold.
-- PreToolUse: blocks destructive commands and secret reads; blocks `git push` / `gh pr create` until `check --full` passed on the current tree.
+- PreToolUse: blocks destructive commands and secret reads; blocks `git push` / `gh pr create` until the tree has no uncommitted tracked changes and `check --full` passed on that commit.
 - PostToolUse (edits): formats and lints only the edited file when a fast per-file command is configured.
 - Stop: runs `check`; on failure the agent must continue. Reminds once about deslop if changed files are not cleaned, and runs `mem check` if `memory/` changed.
 - PreCompact: tells compaction what to keep.

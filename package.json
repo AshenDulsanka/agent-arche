@@ -1,6 +1,6 @@
 {
   "name": "agent-arche",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "description": "Lean skills, hooks, git-reviewed memory and cheap subagents for Claude Code and Codex, tuned for the Orca ADE",
   "keywords": [
     "claude",

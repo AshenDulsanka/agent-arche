@@ -164,6 +164,8 @@ test('push gate: needs a clean tree and a full pass on this exact commit', () =>
   fs.rmSync(path.join(r.dir, 'src', 'auth', 'extra.ts'));
   assert.strictEqual(r.run(['check', '--full']).code, 0);
   assert.strictEqual(decision(), 'deny', 'leftover output of an earlier run (report.xml) is untracked too');
+  const cachedRun = r.run(['check', '--full']);
+  assert.match(cachedRun.out + cachedRun.err, /unchanged since last run[\s\S]*Not counted for push/, 'a cached unstamped pass says so');
   fs.rmSync(path.join(r.dir, 'report.xml'));
   r.write('.gitignore', '.agent-arche/local.json\nreport.xml\n');
   r.sh('commit', '-qam', 'ignore report');

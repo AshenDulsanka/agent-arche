@@ -433,7 +433,12 @@ function runCheck(full) {
   const cleanBefore = (trackedChanges() || ['?']).length === 0 && untrackedBefore !== null && untrackedBefore.length === 0;
   // A cached full pass without a push stamp is rerun once the tree qualifies for one.
   const needsStamp = full && cleanBefore && local.fullPassedHead !== headBefore;
-  if (before && local[stampKey] === before && !needsStamp) return { ok: true, cached: true, message: `${command}: passed (unchanged since last run)` };
+  const untrackedNote = (stamped) => (full && !stamped && untrackedBefore && untrackedBefore.length
+    ? `\nNot counted for push: untracked files existed before the run (commit, ignore or remove them): ${untrackedBefore.slice(0, 5).join(', ')}`
+    : '');
+  if (before && local[stampKey] === before && !needsStamp) {
+    return { ok: true, cached: true, message: `${command}: passed (unchanged since last run)${untrackedNote(local.fullPassedHead === headBefore)}` };
+  }
   const res = runShell(command);
   if (res.ok) {
     // Stamp the tree as it is after the run, so check outputs (reports, coverage) do not
@@ -448,10 +453,7 @@ function runCheck(full) {
     const stamped = full && cleanBefore && (trackedChanges() || ['?']).length === 0 && git(['rev-parse', 'HEAD']) === headBefore;
     if (stamped) fresh.fullPassedHead = headBefore;
     writeJson(LOCAL_FILE(), fresh);
-    const note = full && !stamped && untrackedBefore && untrackedBefore.length
-      ? `\nNot counted for push: untracked files existed before the run (commit, ignore or remove them): ${untrackedBefore.slice(0, 5).join(', ')}`
-      : '';
-    return { ok: true, message: `${command}: passed${note}` };
+    return { ok: true, message: `${command}: passed${untrackedNote(stamped)}` };
   }
   return { ok: false, message: `${command} failed:\n${tail(res.output)}` };
 }

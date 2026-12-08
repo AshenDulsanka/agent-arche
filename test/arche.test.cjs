@@ -155,6 +155,13 @@ test('push gate: needs a clean tree and a full pass on this exact commit', () =>
   r.write('src/auth/session.ts', 'fixed\n');
   assert.strictEqual(r.run(['check', '--full']).code, 0);
   assert.strictEqual(decision(), 'deny', 'a pass on a dirty tree does not count for HEAD');
+  r.sh('commit', '-qam', 'fix');
+  r.write('src/auth/extra.ts', 'export const b = 2;\n');
+  assert.strictEqual(r.run(['check', '--full']).code, 0);
+  assert.strictEqual(decision(), 'deny', 'a pass with an untracked source file does not count for HEAD');
+  fs.rmSync(path.join(r.dir, 'src', 'auth', 'extra.ts'));
+  assert.strictEqual(r.run(['check', '--full']).code, 0);
+  assert.strictEqual(decision(), undefined, 'a pass on the clean commit counts');
 });
 
 test('stop gate: skips untouched sessions, blocks failing checks, resets after a pass', () => {

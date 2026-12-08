@@ -402,6 +402,12 @@ function treeKey() {
   return hash.digest('hex');
 }
 
+// Untracked files git would add (ignored files and .agent-arche/ excluded). Null when git fails.
+function untrackedFiles() {
+  const out = git(['-c', 'core.quotePath=false', 'ls-files', '-z', '--others', '--exclude-standard']);
+  return out === null ? null : out.split('\0').filter((x) => x && !x.startsWith('.agent-arche/'));
+}
+
 // Tracked changes only (staged or not). A push sends commits, so the gate needs none of these.
 function trackedChanges() {
   const out = git(['status', '--porcelain=v1', '--untracked-files=no']);
@@ -422,7 +428,13 @@ function runCheck(full) {
   const stampKey = full ? 'fullPassed' : 'fastPassed';
   if (before && local[stampKey] === before) return { ok: true, cached: true, message: `${command}: passed (unchanged since last run)` };
   const headBefore = git(['rev-parse', 'HEAD']);
-  const cleanBefore = (trackedChanges() || ['?']).length === 0;
+  // An untracked source file can make the check pass while the commit alone would fail, so the
+  // push stamp needs none before the run. Untracked files earlier checks created (reports,
+  // coverage) are check output, not source, and do not count.
+  const untrackedBefore = untrackedFiles();
+  const knownOutputs = new Set(local.checkOutputs || []);
+  const cleanBefore = (trackedChanges() || ['?']).length === 0
+    && untrackedBefore !== null && untrackedBefore.every((f) => knownOutputs.has(f));
   const res = runShell(command);
   if (res.ok) {
     // Stamp the tree as it is after the run, so check outputs (reports, coverage) do not
@@ -433,6 +445,8 @@ function runCheck(full) {
       fresh[stampKey] = after;
       if (full) fresh.fastPassed = after;
     }
+    const created = (untrackedFiles() || []).filter((f) => !(untrackedBefore || []).includes(f));
+    if (created.length) fresh.checkOutputs = [...new Set([...knownOutputs, ...created])];
     // The push gate trusts only a full pass on a commit with no tracked changes around it.
     if (full && cleanBefore && (trackedChanges() || ['?']).length === 0 && git(['rev-parse', 'HEAD']) === headBefore) {
       fresh.fullPassedHead = headBefore;

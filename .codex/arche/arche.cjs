@@ -402,6 +402,12 @@ function treeKey() {
   return hash.digest('hex');
 }
 
+// Untracked files git would add (ignored files and .agent-arche/ excluded). Null when git fails.
+function untrackedFiles() {
+  const out = git(['-c', 'core.quotePath=false', 'ls-files', '-z', '--others', '--exclude-standard']);
+  return out === null ? null : out.split('\0').filter((x) => x && !x.startsWith('.agent-arche/'));
+}
+
 // Tracked changes only (staged or not). A push sends commits, so the gate needs none of these.
 function trackedChanges() {
   const out = git(['status', '--porcelain=v1', '--untracked-files=no']);
@@ -420,9 +426,19 @@ function runCheck(full) {
   const before = treeKey();
   const local = readJson(LOCAL_FILE(), {});
   const stampKey = full ? 'fullPassed' : 'fastPassed';
-  if (before && local[stampKey] === before) return { ok: true, cached: true, message: `${command}: passed (unchanged since last run)` };
   const headBefore = git(['rev-parse', 'HEAD']);
-  const cleanBefore = (trackedChanges() || ['?']).length === 0;
+  // An untracked file can make the check pass while the commit alone would fail, so the push
+  // stamp needs none before the run (git-ignored files and files the run itself creates are fine).
+  const untrackedBefore = untrackedFiles();
+  const cleanBefore = (trackedChanges() || ['?']).length === 0 && untrackedBefore !== null && untrackedBefore.length === 0;
+  // A cached full pass without a push stamp is rerun once the tree qualifies for one.
+  const needsStamp = full && cleanBefore && local.fullPassedHead !== headBefore;
+  const untrackedNote = (stamped) => (full && !stamped && untrackedBefore && untrackedBefore.length
+    ? `\nNot counted for push: untracked files existed before the run (commit, ignore or remove them): ${untrackedBefore.slice(0, 5).join(', ')}`
+    : '');
+  if (before && local[stampKey] === before && !needsStamp) {
+    return { ok: true, cached: true, message: `${command}: passed (unchanged since last run)${untrackedNote(local.fullPassedHead === headBefore)}` };
+  }
   const res = runShell(command);
   if (res.ok) {
     // Stamp the tree as it is after the run, so check outputs (reports, coverage) do not
@@ -433,12 +449,11 @@ function runCheck(full) {
       fresh[stampKey] = after;
       if (full) fresh.fastPassed = after;
     }
-    // The push gate trusts only a full pass on a commit with no tracked changes around it.
-    if (full && cleanBefore && (trackedChanges() || ['?']).length === 0 && git(['rev-parse', 'HEAD']) === headBefore) {
-      fresh.fullPassedHead = headBefore;
-    }
+    // The push gate trusts only a full pass on a commit with nothing uncommitted around it.
+    const stamped = full && cleanBefore && (trackedChanges() || ['?']).length === 0 && git(['rev-parse', 'HEAD']) === headBefore;
+    if (stamped) fresh.fullPassedHead = headBefore;
     writeJson(LOCAL_FILE(), fresh);
-    return { ok: true, message: `${command}: passed` };
+    return { ok: true, message: `${command}: passed${untrackedNote(stamped)}` };
   }
   return { ok: false, message: `${command} failed:\n${tail(res.output)}` };
 }

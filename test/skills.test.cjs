@@ -12,13 +12,15 @@ function files(dir) {
   });
 }
 
-test('skill files have no trailing whitespace', () => {
+test('skill files have no trailing whitespace or blank lines at the end', () => {
   const root = path.join(__dirname, '..', 'skills');
   const bad = [];
   for (const file of files(root)) {
-    fs.readFileSync(file, 'utf8').split('\n').forEach((line, i) => {
+    const text = fs.readFileSync(file, 'utf8');
+    text.split('\n').forEach((line, i) => {
       if (/[ \t]+\r?$/.test(line)) bad.push(`${path.relative(root, file)}:${i + 1}`);
     });
+    if (/\n[ \t]*\r?\n$/.test(text)) bad.push(`${path.relative(root, file)}: blank line at end of file`);
   }
   assert.deepStrictEqual(bad, []);
 });

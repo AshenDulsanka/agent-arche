@@ -358,4 +358,3 @@ Configure the native stack. Never rebuild a screen transition in JS: the native 
 - **`fitToContents` needs explicitly sized content.** A `flex: 1` root has no intrinsic height to fit — size the content, or the detent is wrong.
 
 ---
-

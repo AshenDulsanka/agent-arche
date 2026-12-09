@@ -36,4 +36,3 @@ Every long string forces this choice. Make it per field, not globally:
 - **Truncate in the middle** when items differ at the *end*: file names (`Q3-report…v12-final.pdf`), emails sharing a long domain, paths, hashes. End-truncation makes them identical.
 - **Clamp** (`-webkit-line-clamp: 2` with `display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden`, Tailwind `line-clamp-2`) for multi-line previews in cards, so card heights stay predictable.
 - **Never truncate** numbers, amounts, dates, or anything the user compares. Give them the room.
-

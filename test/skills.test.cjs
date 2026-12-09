@@ -47,3 +47,20 @@ test('shifts.cjs: default session file is per checkout path and site; explicit f
     process.chdir(cwd);
   }
 });
+
+test('shifts.cjs: default session lives in a private folder in the home dir, not the temp dir', () => {
+  const { stateFile, privateDir } = require('../skills/design-review/scripts/shifts.cjs');
+  const os = require('node:os');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'home-'));
+  const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+  process.env.HOME = home; process.env.USERPROFILE = home;
+  try {
+    const file = stateFile({ baseURL: 'http://localhost:3000' });
+    assert.ok(file.startsWith(path.join(home, '.cache', 'agent-arche', 'shifts')), file);
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o755 });
+    privateDir(path.dirname(file));
+    if (process.platform !== 'win32') assert.strictEqual(fs.statSync(path.dirname(file)).mode & 0o777, 0o700);
+  } finally {
+    for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
+});

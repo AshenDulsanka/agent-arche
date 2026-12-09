@@ -9,8 +9,9 @@
 //   node shifts.cjs login shifts.config.cjs        -> saves config.storageState
 //
 // `login` opens a browser at baseURL for the user to sign in themselves, then
-// saves the session to the storageState file (default: the OS temp dir, so it
-// never lands in the repo or a Docker build context). The password stays in the
+// saves the session to the storageState file (default: a private folder in the
+// user's home, ~/.cache/agent-arche/shifts, so it never lands in the repo, a Docker
+// build context or a temp dir other users can read). The password stays in the
 // browser and never passes through this script or the agent running it.
 //
 // Needs `npm i -D playwright-core`, Google Chrome (CHROME_PATH= for another
@@ -21,7 +22,7 @@
 //   module.exports = {
 //     baseURL: "http://localhost:3000",
 //     routes: ["/", "/pricing", "/projects"],
-//     storageState: "../shifts-auth.json", // optional: where login saves the session (default: OS temp dir, never the repo)
+//     storageState: "../shifts-auth.json", // optional: where login saves the session (default: ~/.cache/agent-arche/shifts, never the repo)
 //     network: "slow4g",                  // "slow4g" | "3g" | false
 //     settle: 3000,                       // ms to keep watching after the load settles
 //     widths: { mobile: [390, 844], desktop: [1440, 900] },  // optional
@@ -125,13 +126,21 @@ function cls(shifts) {
   return Number(best.toFixed(4));
 }
 
-// Signed-in session file: config.storageState, else a file in the OS temp dir keyed by this
-// checkout's absolute path and the site's origin, so other checkouts and sites never share it.
+// Signed-in session file: config.storageState, else a file in a private folder in the user's
+// home, keyed by this checkout's absolute path and the site's origin, so other checkouts and
+// sites never share it.
 function stateFile(config) {
   if (config.storageState) return path.resolve(config.storageState);
   const key = require("crypto").createHash("sha256")
     .update(`${path.resolve(process.cwd())}\0${new URL(config.baseURL).origin}`).digest("hex").slice(0, 16);
-  return path.join(require("os").tmpdir(), `shifts-auth-${key}.json`);
+  return path.join(require("os").homedir(), ".cache", "agent-arche", "shifts", `auth-${key}.json`);
+}
+
+// The session holds cookies, so only the user may read it: folder 700, file 600 (Windows ignores
+// the modes; its home folder is already private).
+function privateDir(dir) {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.chmodSync(dir, 0o700);
 }
 
 // The session to measure with. A configured file must exist; the default one is optional.
@@ -259,7 +268,10 @@ async function login(configPath) {
   await page.goto(config.baseURL);
   console.log("Sign in in the browser window, then press Enter here.");
   await new Promise((resolve) => process.stdin.once("data", resolve));
-  await ctx.storageState({ path: file });
+  if (!config.storageState) privateDir(path.dirname(file));
+  const umask = process.umask(0o077);
+  try { await ctx.storageState({ path: file }); } finally { process.umask(umask); }
+  fs.chmodSync(file, 0o600);
   await browser.close();
   console.log(`Saved the session to ${file}. Keep it out of git and Docker build contexts.`);
   process.exit(0);
@@ -294,4 +306,4 @@ if (require.main === module) {
     .catch((e) => { console.error(e.message); process.exit(1); });
 }
 
-module.exports = { stateFile, sessionFor };
+module.exports = { stateFile, sessionFor, privateDir };

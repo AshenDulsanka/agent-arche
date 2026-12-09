@@ -146,6 +146,8 @@ test('push gate: needs a clean tree and a full pass on this exact commit', () =>
   const push = { tool_name: 'Bash', tool_input: { command: 'git push origin feat/x' } };
   const decision = () => r.run(['hook', 'pre-tool'], push).json().hookSpecificOutput?.permissionDecision;
   assert.strictEqual(decision(), 'deny', 'no check yet');
+  r.write('.agent-arche/local.json', JSON.stringify({ fullPassedHead: r.sh('rev-parse', 'HEAD').stdout.trim() }));
+  assert.strictEqual(decision(), 'deny', 'a push stamp from before 1.5.2 does not count');
   assert.strictEqual(r.run(['check', '--full']).code, 0);
   assert.strictEqual(decision(), undefined, 'passed on HEAD; untracked check output does not matter');
   r.write('src/auth/session.ts', 'broken\n');
@@ -179,6 +181,15 @@ test('push gate: needs a clean tree and a full pass on this exact commit', () =>
   assert.strictEqual(decision(), 'deny', 'scratch.txt existed before the run');
   assert.strictEqual(r.run(['check', '--full']).code, 0);
   assert.strictEqual(decision(), undefined, 'a cached pass without a stamp reruns once the tree qualifies');
+  // Untracked files under .agent-arche/ count too; only its gitignored local state is left out.
+  r.write('src/auth/session.ts', 'export const a = 3;\n');
+  r.sh('commit', '-qam', 'next');
+  r.write('.agent-arche/input.json', '{}');
+  assert.strictEqual(r.run(['check', '--full']).code, 0);
+  assert.strictEqual(decision(), 'deny', 'an untracked file in .agent-arche/ blocks the stamp');
+  r.sh('add', '-A'); r.sh('commit', '-qm', 'add input');
+  assert.strictEqual(r.run(['check', '--full']).code, 0);
+  assert.strictEqual(decision(), undefined, 'committed, it counts');
 });
 
 test('stop gate: skips untouched sessions, blocks failing checks, resets after a pass', () => {

@@ -12,13 +12,15 @@ function files(dir) {
   });
 }
 
-test('skill files have no trailing whitespace', () => {
+test('skill files have no trailing whitespace or blank lines at the end', () => {
   const root = path.join(__dirname, '..', 'skills');
   const bad = [];
   for (const file of files(root)) {
-    fs.readFileSync(file, 'utf8').split('\n').forEach((line, i) => {
+    const text = fs.readFileSync(file, 'utf8');
+    text.split('\n').forEach((line, i) => {
       if (/[ \t]+\r?$/.test(line)) bad.push(`${path.relative(root, file)}:${i + 1}`);
     });
+    if (/\n[ \t]*\r?\n$/.test(text)) bad.push(`${path.relative(root, file)}: blank line at end of file`);
   }
   assert.deepStrictEqual(bad, []);
 });
@@ -43,5 +45,22 @@ test('shifts.cjs: default session file is per checkout path and site; explicit f
     assert.throws(() => sessionFor({ ...site, storageState: 'missing.json' }), /does not exist/);
   } finally {
     process.chdir(cwd);
+  }
+});
+
+test('shifts.cjs: default session lives in a private folder in the home dir, not the temp dir', () => {
+  const { stateFile, privateDir } = require('../skills/design-review/scripts/shifts.cjs');
+  const os = require('node:os');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'home-'));
+  const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+  process.env.HOME = home; process.env.USERPROFILE = home;
+  try {
+    const file = stateFile({ baseURL: 'http://localhost:3000' });
+    assert.ok(file.startsWith(path.join(home, '.cache', 'agent-arche', 'shifts')), file);
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o755 });
+    privateDir(path.dirname(file));
+    if (process.platform !== 'win32') assert.strictEqual(fs.statSync(path.dirname(file)).mode & 0o777, 0o700);
+  } finally {
+    for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
   }
 });

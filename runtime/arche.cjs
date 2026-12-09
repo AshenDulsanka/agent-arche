@@ -395,17 +395,18 @@ function treeKey() {
   const untrackedRaw = git(['-c', 'core.quotePath=false', 'ls-files', '-z', '--others', '--exclude-standard']);
   if (head === null || diff === null || untrackedRaw === null) return null;
   const hash = crypto.createHash('sha1').update(head).update('\0').update(diff);
-  for (const f of untrackedRaw.split('\0').filter((x) => x && !x.startsWith('.agent-arche/'))) {
+  for (const f of untrackedRaw.split('\0').filter(Boolean)) {
     hash.update(`\0${f}\0`);
     try { hash.update(fs.readFileSync(p(f))); } catch { hash.update('missing'); }
   }
   return hash.digest('hex');
 }
 
-// Untracked files git would add (ignored files and .agent-arche/ excluded). Null when git fails.
+// Untracked files git would add. Ignored files are left out; .agent-arche/.gitignore covers
+// the runtime's own local state. Null when git fails.
 function untrackedFiles() {
   const out = git(['-c', 'core.quotePath=false', 'ls-files', '-z', '--others', '--exclude-standard']);
-  return out === null ? null : out.split('\0').filter((x) => x && !x.startsWith('.agent-arche/'));
+  return out === null ? null : out.split('\0').filter(Boolean);
 }
 
 // Tracked changes only (staged or not). A push sends commits, so the gate needs none of these.
@@ -432,12 +433,12 @@ function runCheck(full) {
   const untrackedBefore = untrackedFiles();
   const cleanBefore = (trackedChanges() || ['?']).length === 0 && untrackedBefore !== null && untrackedBefore.length === 0;
   // A cached full pass without a push stamp is rerun once the tree qualifies for one.
-  const needsStamp = full && cleanBefore && local.fullPassedHead !== headBefore;
+  const needsStamp = full && cleanBefore && local.pushPassedHead !== headBefore;
   const untrackedNote = (stamped) => (full && !stamped && untrackedBefore && untrackedBefore.length
     ? `\nNot counted for push: untracked files existed before the run (commit, ignore or remove them): ${untrackedBefore.slice(0, 5).join(', ')}`
     : '');
   if (before && local[stampKey] === before && !needsStamp) {
-    return { ok: true, cached: true, message: `${command}: passed (unchanged since last run)${untrackedNote(local.fullPassedHead === headBefore)}` };
+    return { ok: true, cached: true, message: `${command}: passed (unchanged since last run)${untrackedNote(local.pushPassedHead === headBefore)}` };
   }
   const res = runShell(command);
   if (res.ok) {
@@ -450,8 +451,9 @@ function runCheck(full) {
       if (full) fresh.fastPassed = after;
     }
     // The push gate trusts only a full pass on a commit with nothing uncommitted around it.
+    // Before 1.5.2 the stamp was `fullPassedHead` and could count untracked files; it is not read.
     const stamped = full && cleanBefore && (trackedChanges() || ['?']).length === 0 && git(['rev-parse', 'HEAD']) === headBefore;
-    if (stamped) fresh.fullPassedHead = headBefore;
+    if (stamped) fresh.pushPassedHead = headBefore;
     writeJson(LOCAL_FILE(), fresh);
     return { ok: true, message: `${command}: passed${untrackedNote(stamped)}` };
   }
@@ -735,7 +737,7 @@ function hookPreTool(input) {
     if (changes === null || changes.length) {
       return deny('uncommitted changes. Commit or stash them, then run the full check, so the gate checks exactly what is pushed.');
     }
-    if (readJson(LOCAL_FILE(), {}).fullPassedHead !== git(['rev-parse', 'HEAD'])) {
+    if (readJson(LOCAL_FILE(), {}).pushPassedHead !== git(['rev-parse', 'HEAD'])) {
       return deny(`the local CI gate has not passed on this commit. Run \`${ARCHE_CMD} check --full\` and fix every failure first.`);
     }
   }

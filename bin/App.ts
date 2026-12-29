@@ -49,7 +49,6 @@ import {
 
 export interface AppOptions {
   force?: boolean;
-  // Claude Code only: generate CLAUDE.md on first install when it is missing.
   init?: boolean;
   yes?: boolean;
   platform?: Platform;
@@ -59,7 +58,6 @@ export interface AppOptions {
   selectedSkills?: readonly string[];
 }
 
-// Compares major.minor.patch; pre-release suffixes are ignored.
 function olderThan(version: string, than: string): boolean {
   const [a, b] = [version, than].map((v) => v.split(/[.-]/).slice(0, 3).map((n) => Number(n) || 0));
   for (let i = 0; i < 3; i += 1) if ((a?.[i] ?? 0) !== (b?.[i] ?? 0)) return (a?.[i] ?? 0) < (b?.[i] ?? 0);
@@ -172,7 +170,6 @@ function normalizeSkills(skills: readonly string[]): string[] {
   return migrateSkillNames(skills);
 }
 
-// Deletes skill folders this version no longer ships (renamed or retired).
 function removeRetiredSkills(cwd: string, platform: Platform): string[] {
   const skillsDir = platform === "claude" ? path.join(cwd, ".claude", "skills") : path.join(cwd, ".agents", "skills");
   return RETIRED_SKILLS
@@ -238,7 +235,6 @@ async function resolveUpdate(cwd: string, requestedPlatform?: Platform, yes = fa
   const detected = installs.find((install) => install.meta.platform === platform);
   if (!detected) return null;
 
-  // Compare with the version being run (npx agent-arche@latest update fetches the newest one).
   const current = readPackageJson().version;
   if (detected.meta.version === current) {
     log.info(`Already on v${current}.`);
@@ -403,7 +399,6 @@ export async function runApp({
     if (!platform) return 0;
     scope = await chooseScope(scope ?? (yes ? "skills-memory" : undefined)) ?? undefined;
     if (!scope) return 0;
-    // --yes takes the defaults for anything not given on the command line.
     if (!selectedSkills && !yes) {
       projectType = await chooseProjectType(projectType) ?? undefined;
       if (!projectType) return 0;
@@ -416,7 +411,6 @@ export async function runApp({
   if (!selectedSkills || selectedSkills.length === 0) return 0;
 
   const existing = readMeta(path.join(cwd, platform === "claude" ? ".claude" : ".codex"));
-  // Installs older than 1.5.0 used the previous layout (orchestration, context compiler, commerce).
   const fromLegacy = Boolean(existing && olderThan(existing.version, "1.5.0"));
   const plan = getPlan(platform, cwd, scope, selectedSkills, fromLegacy);
   if (

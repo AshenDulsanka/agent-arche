@@ -139,14 +139,12 @@ export function recommendedSkills(projectType: ProjectType, projectStage: Projec
   return [...new Set([...CORE_RECOMMENDED, ...PROJECT_TYPE_RECOMMENDED[projectType], ...PROJECT_STAGE_RECOMMENDED[projectStage]])];
 }
 
-// Former names: installs recorded under them move to the new name.
 export const RENAMED_SKILLS: Readonly<Record<string, string>> = {
   "security-review": "security-audit",
   "code-review": "diff-review",
   "grill-with-docs": "grilling",
 };
 
-// Folders versions before 1.5.0 installed that are no longer shipped; update removes them.
 export const RETIRED_SKILLS = [
   "caveman", "orchestrate", "grill-with-docs", "code-review", "security-review",
   "commerce-integration-debugging", "django-commerce-backend",

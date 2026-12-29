@@ -1,11 +1,7 @@
 #!/usr/bin/env node
 'use strict';
-// agent-arche runtime: memory, project checks, deslop state and hook handlers.
-// One dependency-free file shared by Claude Code (.claude/arche/) and Codex (.codex/arche/).
-// Usage: node arche.cjs <command> [args]   (run with "help" for the list)
 
-// Node 22+: cache compiled code between hook runs (cuts startup on every hook call).
-try { require('module').enableCompileCache?.(); } catch { /* older Node */ }
+try { require('module').enableCompileCache?.(); } catch { }
 
 const fs = require('fs');
 const path = require('path');
@@ -24,8 +20,6 @@ const LIMITS = {
   outputLines: 40,
   stopBlocks: 3,
 };
-
-// ─── paths and files ─────────────────────────────────────────────────────────
 
 function findRoot(start) {
   let dir = path.resolve(start);
@@ -46,9 +40,9 @@ function writeJson(file, value) {
   fs.writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`);
 }
 
-const STATE_FILE = () => p('.agent-arche', 'state.json');   // committed
-const LOCAL_FILE = () => p('.agent-arche', 'local.json');   // gitignored, per worktree
-const CONFIG_FILE = () => p('.agent-arche', 'config.json'); // committed
+const STATE_FILE = () => p('.agent-arche', 'state.json');
+const LOCAL_FILE = () => p('.agent-arche', 'local.json');
+const CONFIG_FILE = () => p('.agent-arche', 'config.json');
 
 function git(args, opts = {}) {
   const res = spawnSync('git', args, { cwd: ROOT, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...opts });
@@ -61,8 +55,6 @@ function tail(text, n = LIMITS.outputLines) {
   const all = String(text || '').replace(/\x1b\[[0-9;]*m/g, '').split(/\r?\n/).filter((l) => l.trim());
   return (all.length > n ? [`… ${all.length - n} earlier lines omitted`, ...all.slice(-n)] : all).join('\n');
 }
-
-// ─── config ──────────────────────────────────────────────────────────────────
 
 function makeTargets() {
   const text = read(p('Makefile')) || read(p('makefile')) || '';
@@ -99,8 +91,6 @@ function baseRef() {
   return null;
 }
 
-// ─── changed files ───────────────────────────────────────────────────────────
-
 function workingTreeFiles() {
   return lines(git(['status', '--porcelain=v1', '-uall']))
     .map((l) => l.slice(3).replace(/^.* -> /, '').replace(/^"|"$/g, ''));
@@ -118,8 +108,6 @@ function branchChanged() {
   const mergeBase = base ? git(['merge-base', 'HEAD', base]) : null;
   return changedSince(mergeBase);
 }
-
-// ─── memory ──────────────────────────────────────────────────────────────────
 
 function parseFrontmatter(text) {
   const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(text || '');
@@ -167,7 +155,6 @@ function loadCards() {
 
 const STOP = new Set('a an and are as at be by do does for from has have how i in is it its of on or our should so that the this to use was we what when where which why will with you your can into not only then them they there these those than but if about after before also any all more most just like make need want get let me my please add fix update change'.split(' '));
 
-// Light suffix stemming so "sessions"/"session" and "expired"/"expiry" meet.
 function stem(t) {
   if (t.length > 5 && t.endsWith('ing')) return t.slice(0, -3);
   if (t.length > 4 && t.endsWith('ies')) return `${t.slice(0, -3)}y`;
@@ -192,8 +179,6 @@ function pathMatches(globs, files) {
   return files.some((f) => res.some((r) => r.test(f.replace(/\\/g, '/').replace(/^\.\//, ''))));
 }
 
-// BM25 over summary (x3), tags and paths (x2) and body (x1); path globs that match files
-// named in the query add a fixed boost.
 function rank(cards, query, files = []) {
   const active = cards.filter((c) => c.status !== 'superseded');
   const q = [...new Set(tokens(query))];
@@ -366,7 +351,6 @@ function memCheck() {
   return { errors, warnings };
 }
 
-// Moves cards from the pre-1.5 vault folders into memory/cards/.
 function memMigrate() {
   const moved = [];
   for (const dir of ['decisions', 'patterns', 'learnings', 'features']) {
@@ -385,10 +369,6 @@ function memMigrate() {
   return moved.length ? `Moved ${moved.length} cards into memory/cards/:\n${moved.join('\n')}` : 'Nothing to migrate.';
 }
 
-// ─── checks ──────────────────────────────────────────────────────────────────
-
-// Identifies the exact working tree: HEAD, tracked changes (binary-safe) and untracked files.
-// Returns null when git fails, so callers never cache or trust a partial key.
 function treeKey() {
   const head = git(['rev-parse', 'HEAD']);
   const diff = git(['-c', 'core.quotePath=false', 'diff', 'HEAD', '--binary', '--no-ext-diff', '--no-textconv']);
@@ -402,14 +382,11 @@ function treeKey() {
   return hash.digest('hex');
 }
 
-// Untracked files git would add. Ignored files are left out; .agent-arche/.gitignore covers
-// the runtime's own local state. Null when git fails.
 function untrackedFiles() {
   const out = git(['-c', 'core.quotePath=false', 'ls-files', '-z', '--others', '--exclude-standard']);
   return out === null ? null : out.split('\0').filter(Boolean);
 }
 
-// Tracked changes only (staged or not). A push sends commits, so the gate needs none of these.
 function trackedChanges() {
   const out = git(['status', '--porcelain=v1', '--untracked-files=no']);
   return out === null ? null : lines(out);
@@ -428,11 +405,8 @@ function runCheck(full) {
   const local = readJson(LOCAL_FILE(), {});
   const stampKey = full ? 'fullPassed' : 'fastPassed';
   const headBefore = git(['rev-parse', 'HEAD']);
-  // An untracked file can make the check pass while the commit alone would fail, so the push
-  // stamp needs none before the run (git-ignored files and files the run itself creates are fine).
   const untrackedBefore = untrackedFiles();
   const cleanBefore = (trackedChanges() || ['?']).length === 0 && untrackedBefore !== null && untrackedBefore.length === 0;
-  // A cached full pass without a push stamp is rerun once the tree qualifies for one.
   const needsStamp = full && cleanBefore && local.pushPassedHead !== headBefore;
   const untrackedNote = (stamped) => (full && !stamped && untrackedBefore && untrackedBefore.length
     ? `\nNot counted for push: untracked files existed before the run (commit, ignore or remove them): ${untrackedBefore.slice(0, 5).join(', ')}`
@@ -442,16 +416,12 @@ function runCheck(full) {
   }
   const res = runShell(command);
   if (res.ok) {
-    // Stamp the tree as it is after the run, so check outputs (reports, coverage) do not
-    // invalidate the stamp they just earned.
     const after = treeKey();
     const fresh = readJson(LOCAL_FILE(), {});
     if (after) {
       fresh[stampKey] = after;
       if (full) fresh.fastPassed = after;
     }
-    // The push gate trusts only a full pass on a commit with nothing uncommitted around it.
-    // Before 1.5.2 the stamp was `fullPassedHead` and could count untracked files; it is not read.
     const stamped = full && cleanBefore && (trackedChanges() || ['?']).length === 0 && git(['rev-parse', 'HEAD']) === headBefore;
     if (stamped) fresh.pushPassedHead = headBefore;
     writeJson(LOCAL_FILE(), fresh);
@@ -459,8 +429,6 @@ function runCheck(full) {
   }
   return { ok: false, message: `${command} failed:\n${tail(res.output)}` };
 }
-
-// ─── deslop ──────────────────────────────────────────────────────────────────
 
 function deslopState() {
   return (readJson(STATE_FILE(), {}).deslop) || { status: 'pending', baselineCommit: null, doneDirs: [] };
@@ -543,8 +511,6 @@ function deslopMark(arg) {
   return `Marked ${arg}. ${doneDirs.length}/${units.size} directories cleaned.`;
 }
 
-// ─── hooks ───────────────────────────────────────────────────────────────────
-
 function readStdin() {
   try { return JSON.parse(fs.readFileSync(0, 'utf8') || '{}'); } catch { return {}; }
 }
@@ -604,7 +570,6 @@ function hookSessionStart(input) {
 }
 
 function hookPrompt(input) {
-  // Sessions resumed or started before the hooks existed get their baseline on the first prompt.
   rememberSessionStart(input);
   const prompt = String(input.prompt || '');
   if (prompt.length < 12 || prompt.startsWith('/') || !fs.existsSync(cardsDir())) return emit({});
@@ -615,10 +580,6 @@ function hookPrompt(input) {
   if (!hits.length) return emit({});
   context('UserPromptSubmit', `Possibly relevant project memory (read with \`${ARCHE_CMD} mem show <ID>\` if needed):\n${hits.map((h) => label(h.card)).join('\n')}`);
 }
-
-// ─── command safety ──────────────────────────────────────────────────────────
-// Commands are split into simple commands and each is judged on its own words, so a commit
-// message that mentions "drop database" or a path containing "/s" is not mistaken for an action.
 
 function splitCommands(command) {
   const out = [];
@@ -647,7 +608,6 @@ function words(segment) {
   return out;
 }
 
-// Drops leading env assignments and wrappers (sudo, env, command, exec, time, nohup).
 function commandWords(segment) {
   const w = words(segment);
   while (w.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w[0]) || /^(sudo|env|command|exec|time|nohup|doas)$/i.test(w[0]))) {
@@ -712,7 +672,6 @@ function readsSecret(command) {
   return splitCommands(command).some((segment) => {
     const w = commandWords(segment);
     if (!READERS.test(w[0] || '')) return false;
-    // cp/copy only leak when the .env is the source (first non-flag argument).
     if (/^(cp|copy|scp)$/i.test(w[0])) return SECRET_FILE.test(` ${w.slice(1).filter((a) => !a.startsWith('-'))[0] || ''}`);
     return w.slice(1).some((a) => SECRET_FILE.test(` ${a}`));
   });
@@ -744,7 +703,6 @@ function hookPreTool(input) {
   return emit({});
 }
 
-// Claude edit tools carry file_path; a Codex apply_patch carries the patch text.
 function editedFiles(input) {
   const ti = input.tool_input || {};
   const direct = ti.file_path || ti.path || ti.notebook_path;
@@ -759,7 +717,6 @@ function hookPostEdit(input) {
   const failures = [];
   for (const file of editedFiles(input)) {
     const rel = path.relative(ROOT, path.resolve(ROOT, file)).replace(/\\/g, '/');
-    // Only plain path characters reach the shell, so a crafted file name cannot inject commands.
     if (rel.startsWith('..') || !/^[\w./@+-]+$/.test(rel) || !SOURCE_EXT.test(rel) || !fs.existsSync(p(rel))) continue;
     const res = runShell(cfg.checks.file.replaceAll('{file}', rel));
     if (!res.ok) failures.push(`${rel}:\n${tail(res.output, 20)}`);
@@ -772,8 +729,6 @@ function hookPostEdit(input) {
 function hookStop(input) {
   const local = readJson(LOCAL_FILE(), {});
   const session = String(input.session_id || 'default');
-  // Consecutive blocks only: a pass resets the count, so later tasks in a long session are
-  // still gated, and a pre-existing failure can hold a session at most three times in a row.
   const counts = local.stopBlocks || {};
   const blocks = counts[session] || 0;
   const setCount = (n) => {
@@ -796,8 +751,6 @@ function hookStop(input) {
     return emit({});
   }
 
-  // Gate only sessions that changed the code: a Q&A session in a repo with old failures passes.
-  // Without a recorded start (hooks installed mid-session), there is nothing to compare: skip.
   const startKey = local.sessionStart && local.sessionStart[session];
   if (!startKey || startKey === treeKey()) return pass();
   const dirty = workingTreeFiles();
@@ -831,8 +784,6 @@ function hookPreCompact() {
     'Drop: file contents that can be re-read, passing test output, exploration dead ends.',
   ].join(' '));
 }
-
-// ─── CLI ─────────────────────────────────────────────────────────────────────
 
 function fail(message) {
   process.stderr.write(`${message}\n`);
@@ -873,7 +824,6 @@ function main(argv) {
         'pre-compact': hookPreCompact,
       }[sub] || (() => emit({})))(input);
     } catch (error) {
-      // A hook bug must never wedge the session, except the safety gate, which fails closed.
       if (sub === 'pre-tool') deny(`safety hook error (${error.message}); retry or ask the user.`);
       else emit({});
     }

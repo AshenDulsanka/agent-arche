@@ -1,5 +1,4 @@
 'use strict';
-// Runtime tests: each case builds a throwaway git repo and drives arche.cjs as the hooks do.
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
@@ -173,7 +172,6 @@ test('push gate: needs a clean tree and a full pass on this exact commit', () =>
   r.sh('commit', '-qam', 'ignore report');
   assert.strictEqual(r.run(['check', '--full']).code, 0);
   assert.strictEqual(decision(), undefined, 'a pass on the clean commit counts; ignored output is fine');
-  // A check that deletes an untracked file: its pass is cached for the clean tree but not stamped.
   r.write('.agent-arche/config.json', JSON.stringify({ checks: { fast: 'node -e "process.exit(0)"', full: 'node -e "require(\'fs\').rmSync(\'scratch.txt\', { force: true })"' } }));
   r.sh('add', '-A'); r.sh('commit', '-qm', 'cleanup check');
   r.write('scratch.txt', 'x');
@@ -181,7 +179,6 @@ test('push gate: needs a clean tree and a full pass on this exact commit', () =>
   assert.strictEqual(decision(), 'deny', 'scratch.txt existed before the run');
   assert.strictEqual(r.run(['check', '--full']).code, 0);
   assert.strictEqual(decision(), undefined, 'a cached pass without a stamp reruns once the tree qualifies');
-  // Untracked files under .agent-arche/ count too; only its gitignored local state is left out.
   r.write('src/auth/session.ts', 'export const a = 3;\n');
   r.sh('commit', '-qam', 'next');
   r.write('.agent-arche/input.json', '{}');

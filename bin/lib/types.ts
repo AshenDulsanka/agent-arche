@@ -1,6 +1,8 @@
 import type { InstallScope, Platform } from "./constants.js";
 
+// Applied to Markdown files only; other files are copied byte-for-byte.
 export type ContentTransform = (content: string, srcPath: string) => string;
+// Receives the path relative to the step source, with forward slashes.
 export type PathFilter = (relPath: string) => boolean;
 
 interface BasePlanStep {
@@ -22,6 +24,7 @@ export interface FilePlanStep extends BasePlanStep {
   destDir?: never;
   transform?: never;
   exclude?: never;
+  // Deep-merge JSON into an existing destination instead of replacing it.
   mergeJson?: boolean;
 }
 
@@ -33,7 +36,9 @@ export interface InstallPlan {
   steps: PlanStep[];
   nextSteps: readonly string[];
   selectedSkills: readonly string[];
+  // Paths from earlier versions that this install replaces and removes.
   legacyPaths: readonly string[];
+  // Codex: write the managed agent-arche block into AGENTS.md.
   agentsMdBlock?: boolean;
 }
 

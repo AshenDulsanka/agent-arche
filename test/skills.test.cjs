@@ -1,4 +1,5 @@
 'use strict';
+// Skill files are copied into every repo, where `git diff --check` and format checks run on them.
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');

@@ -11,6 +11,7 @@ const SOURCE = {
   project: path.join(PACKAGE_ROOT, "project"),
 };
 
+// Files and folders earlier versions installed that this version replaces.
 export const LEGACY_PATHS: Record<Platform, readonly string[]> = {
   claude: [".claude/hooks/session-start.cjs", ".claude/hooks/pre-tool-safety.cjs", ".claude/context", ".claude/agents/code-explorer.md"],
   codex: [
@@ -31,6 +32,8 @@ function memoryStep(cwd: string): PlanStep {
   return { label: "memory/", src: SOURCE.memory, destDir: path.join(cwd, "memory"), skipIfExists: true };
 }
 
+// fromLegacy: the project has an install older than 1.5.0. Only then are old files removed and the
+// previously managed Codex config replaced; otherwise existing user files are kept.
 export function getPlan(platform: Platform, cwd: string, scope: InstallScope, skills: readonly string[], fromLegacy = false): InstallPlan {
   return platform === "claude" ? claudePlan(cwd, scope, skills, fromLegacy) : codexPlan(cwd, scope, skills, fromLegacy);
 }
@@ -75,6 +78,7 @@ function codexPlan(cwd: string, scope: InstallScope, skills: readonly string[], 
   }));
   if (scopeHasHooks(scope)) {
     steps.unshift(
+      // Before 1.5.0 the installer owned config.toml, so upgrading from it replaces the file; otherwise the user's file stays.
       { label: ".codex/config.toml", src: path.join(SOURCE.codex, "config.toml"), destFile: path.join(dest, "config.toml"), skipIfExists: !fromLegacy },
       { label: ".codex/hooks.json", src: path.join(SOURCE.codex, "hooks.json"), destFile: path.join(dest, "hooks.json"), mergeJson: true },
       { label: ".codex/arche/arche.cjs", src: SOURCE.runtime, destFile: path.join(dest, "arche", "arche.cjs") },

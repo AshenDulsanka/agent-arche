@@ -1,4 +1,10 @@
 #!/usr/bin/env node
+// Generates claude/skills and codex/skills from the single source in skills/.
+//
+//   node scripts/build-skills.mjs          write both platform copies
+//   node scripts/build-skills.mjs --check  fail if the copies are out of date
+//
+// Source format: see skills/README.md.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -55,6 +61,8 @@ function yamlString(value) {
   return JSON.stringify(unquote(value));
 }
 
+// Keeps <!-- platform --> blocks for this platform, drops the other platform's blocks,
+// and replaces {{TOKENS}}.
 function render(text, platform, skillName) {
   const other = OTHER[platform];
   let out = text

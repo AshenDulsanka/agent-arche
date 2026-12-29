@@ -21,7 +21,6 @@ import type {
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-// bin/lib/ -> bin/ -> package root
 export const PACKAGE_ROOT = path.join(__dirname, "../..");
 
 const NPM_REGISTRY_HOST = "registry.npmjs.org";
@@ -59,7 +58,6 @@ export function isAllowedInstallPath(cwd: string, targetPath: string): boolean {
   return false;
 }
 
-// ─── File system helpers ──────────────────────────────────────────────────────
 export function countDir(src: string, exclude?: PathFilter, prefix = ""): number {
   let n = 0;
   for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
@@ -116,8 +114,6 @@ function isJsonObject(value: JsonValue | undefined): value is { [key: string]: J
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-// Hook groups are identified by their commands so an update replaces the
-// previous definition instead of registering the same hook twice.
 function arrayItemKey(value: JsonValue): string {
   if (isJsonObject(value) && Array.isArray(value.hooks)) {
     return `hooks:${value.hooks.map((hook) => (isJsonObject(hook) ? String(hook.command) : "")).join("|")}`;
@@ -141,12 +137,9 @@ function mergeJson(base: JsonValue | undefined, incoming: JsonValue): JsonValue 
     for (const [key, value] of Object.entries(incoming)) merged[key] = mergeJson(base[key], value);
     return merged;
   }
-  // A value the user already set wins over the shipped default.
   return base === undefined ? incoming : base;
 }
 
-// Hook groups and env values that earlier agent-arche versions wrote; dropped before merging so an
-// update replaces them instead of leaving dead hooks behind. User hooks are kept.
 const MANAGED_HOOK = /\.(?:claude|codex)[\\/](?:hooks[\\/](?:scripts[\\/])?(?:session-start|pre-tool-safety)\.cjs|arche[\\/]arche\.cjs)/;
 const MANAGED_ENV: Record<string, string> = { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "450000", BASH_MAX_OUTPUT_LENGTH: "15000" };
 
@@ -171,7 +164,6 @@ function stripManaged(value: JsonValue | undefined): JsonValue | undefined {
   return out;
 }
 
-// Returns false when the destination exists but is not valid JSON; it is left untouched.
 export function mergeJsonFile(src: string, dest: string): boolean {
   const incoming = JSON.parse(fs.readFileSync(src, "utf8")) as JsonValue;
   let existing: JsonValue | undefined;
@@ -187,7 +179,6 @@ export function mergeJsonFile(src: string, dest: string): boolean {
   return true;
 }
 
-// Removes files and folders an earlier version installed and this one replaces.
 export function removeLegacyPaths(cwd: string, rels: readonly string[]): string[] {
   return rels.filter((rel) => {
     const target = path.join(cwd, rel);
@@ -200,7 +191,6 @@ export function removeLegacyPaths(cwd: string, rels: readonly string[]): string[
 const AGENTS_BLOCK_START = "<!-- agent-arche:start -->";
 const AGENTS_BLOCK_END = "<!-- agent-arche:end -->";
 
-// Inserts or replaces the managed block in AGENTS.md, leaving the rest of the file alone.
 export function upsertManagedBlock(file: string, body: string): "created" | "updated" | "unchanged" {
   const block = `${AGENTS_BLOCK_START}\n${body.trim()}\n${AGENTS_BLOCK_END}`;
   if (!fs.existsSync(file)) {
@@ -218,7 +208,6 @@ export function upsertManagedBlock(file: string, body: string): "created" | "upd
   return "updated";
 }
 
-// ─── JSON helpers ─────────────────────────────────────────────────────────────
 export function readPackageJson(): PackageJsonLike {
   const parsed = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT, "package.json"), "utf8")) as Partial<PackageJsonLike>;
   return {
@@ -234,7 +223,6 @@ export function readMeta(dir: string): InstallMeta | null {
     if (typeof data.version !== "string") {
       return null;
     }
-    // "orchestration" (Codex, before 1.5.0) maps to the subagents scope.
     const rawScope = data.scope as string | undefined;
     const scope: InstallScope = rawScope === "orchestration"
       ? "subagents"
@@ -262,7 +250,6 @@ export function writeMeta(dir: string, fields: InstallMeta): void {
   fs.writeFileSync(path.join(dir, META_FILE), JSON.stringify(fields, null, 2) + "\n");
 }
 
-// Returns at most one install per platform; a project may have both.
 export function detectInstalls(cwd: string): DetectedInstall[] {
   const candidates: Array<{ platform: Platform; metaDir: string }> = [
     { platform: "claude", metaDir: path.join(cwd, ".claude") },
@@ -284,7 +271,6 @@ export function detectInstalls(cwd: string): DetectedInstall[] {
   return [...found.values()];
 }
 
-// ─── Network ──────────────────────────────────────────────────────────────────
 function fetchNpmJson(pathname: string, timeoutMs = 4000): Promise<unknown | null> {
   return new Promise((resolve: (value: unknown | null) => void) => {
     const MAX_RESPONSE_BYTES = 256 * 1024;
@@ -380,8 +366,6 @@ export function fetchNpmLatestVersion(): Promise<string | null> {
   });
 }
 
-// ─── Misc helpers ─────────────────────────────────────────────────────────────
-// ─── Plan helpers ─────────────────────────────────────────────────────────────
 export function summarizePlan(
   plan: { steps: Array<{ label: string; src: string; destDir?: string; destFile?: string; exclude?: PathFilter }> } | null,
 ): PlanSummary | null {

@@ -2,8 +2,6 @@ import fs from "fs";
 import path from "path";
 import { spawn, spawnSync } from "child_process";
 
-// Same job as Claude Code's /init, briefed for a lean result: CLAUDE.md is
-// loaded into every session, so each line costs tokens on every turn.
 const INIT_PROMPT = `Create CLAUDE.md at the repository root for Claude Code. It is loaded into every session, so keep it under 60 lines and include only what an agent cannot quickly infer from the code:
 
 - one line on what the project is
@@ -39,7 +37,6 @@ export function runClaudeInit(cwd: string): Promise<{ ok: boolean; detail?: stri
   const [command, args] = claudeCommand([
     "-p",
     "--model", "sonnet",
-    // Edit rules cover every file-writing tool; anything else needing approval is denied in -p mode.
     "--allowedTools", "Read", "Glob", "Grep", "Edit(./CLAUDE.md)",
   ]);
 

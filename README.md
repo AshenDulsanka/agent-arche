@@ -147,8 +147,6 @@ What the harness does:
 - **No wasted gates:** checks are cached per working tree, skipped for sessions that changed nothing, and capped at three blocks.
 - **Less rework:** the Stop and push gates catch failures before a reviewer does.
 
-What is realistic: per task, roughly 2–5× less wall-clock time and 2–4× fewer tokens than an untuned setup, mostly from fewer rework loops and less context noise. The large multiplier is throughput: several cheap, self-checking sessions in parallel worktrees, which is what Orca runs.
-
 ## Repository layout
 
 ```text

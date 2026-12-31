@@ -45,6 +45,8 @@ flowchart TB
 
 Design rules for hooks:
 
+- Claude hooks start `node` directly (`command` plus `args`), never through a shell: without Git Bash,
+  Windows runs shell hooks in PowerShell, where `$CLAUDE_PROJECT_DIR` is empty.
 - Every hook is one Node process; the runtime exits early when a hook has nothing to do.
 - SessionStart output depends only on files in the repo, so it is identical across sessions and the
   prompt cache holds.

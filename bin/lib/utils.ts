@@ -116,11 +116,17 @@ function isJsonObject(value: JsonValue | undefined): value is { [key: string]: J
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function hookCommand(hook: JsonValue): string {
+  if (!isJsonObject(hook)) return "";
+  const args = Array.isArray(hook.args) ? hook.args : [];
+  return [hook.command, ...args].map(String).join(" ");
+}
+
 // Hook groups are identified by their commands so an update replaces the
 // previous definition instead of registering the same hook twice.
 function arrayItemKey(value: JsonValue): string {
   if (isJsonObject(value) && Array.isArray(value.hooks)) {
-    return `hooks:${value.hooks.map((hook) => (isJsonObject(hook) ? String(hook.command) : "")).join("|")}`;
+    return `hooks:${value.hooks.map(hookCommand).join("|")}`;
   }
   return JSON.stringify(value);
 }
@@ -158,7 +164,7 @@ function stripManaged(value: JsonValue | undefined): JsonValue | undefined {
     for (const [event, groups] of Object.entries(out.hooks)) {
       if (!Array.isArray(groups)) { hooks[event] = groups; continue; }
       const kept = groups.filter((group) => !(isJsonObject(group) && Array.isArray(group.hooks)
-        && group.hooks.some((hook) => isJsonObject(hook) && MANAGED_HOOK.test(String(hook.command)))));
+        && group.hooks.some((hook) => MANAGED_HOOK.test(hookCommand(hook)))));
       if (kept.length) hooks[event] = kept;
     }
     out.hooks = hooks;

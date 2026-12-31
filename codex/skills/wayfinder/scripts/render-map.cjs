@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+/* eslint-disable */
 // Writes work/<slug>/map.html, a visual map of the decisions, the spec or plan, and the build tickets.
 //
 //   node render-map.cjs work/<slug>

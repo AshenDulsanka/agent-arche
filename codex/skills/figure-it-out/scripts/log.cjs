@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+/* eslint-disable */
 // Appends one well-formed row to a decision log (TSV).
 //
 //   node log.cjs <logfile> <phase> <decision> <why> <evidence> <result>

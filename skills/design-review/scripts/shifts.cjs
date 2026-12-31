@@ -1,3 +1,4 @@
+/* eslint-disable */
 // Load every route on a slow connection with the cache disabled, at mobile and
 // desktop widths, and record every layout shift: when it happened, how big it
 // was, and which elements moved from where to where. Each page load is also

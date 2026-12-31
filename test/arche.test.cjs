@@ -204,10 +204,22 @@ test('stop gate: skips untouched sessions, blocks failing checks, resets after a
   const blocked = r.run(['hook', 'stop'], { session_id: 's1' }).json();
   assert.strictEqual(blocked.decision, 'block');
   assert.match(blocked.reason, /failed/);
-  r.run(['hook', 'stop'], { session_id: 's1', stop_hook_active: true });
-  r.run(['hook', 'stop'], { session_id: 's1', stop_hook_active: true });
-  assert.deepStrictEqual(r.run(['hook', 'stop'], { session_id: 's1', stop_hook_active: true }).json(), {}, 'gives up after 3 blocks in a row');
-  assert.strictEqual(r.run(['hook', 'stop'], { session_id: 's1' }).json().decision, 'block', 'counter reset: next task is gated again');
+  const change = (n) => r.write('src/auth/session.ts', `export const a = ${n};\n`);
+  const stop = () => r.run(['hook', 'stop'], { session_id: 's1', stop_hook_active: true }).json();
+  for (const n of [2, 3]) {
+    change(n);
+    assert.strictEqual(stop().decision, 'block', `block ${n}`);
+  }
+  change(4);
+  assert.deepStrictEqual(stop(), {}, 'gives up after 3 blocks in a row');
+  assert.strictEqual(stop().decision, 'block', 'counter reset: next task is gated again');
+  const unchanged = stop();
+  assert.strictEqual(unchanged.decision, undefined, 'nothing changed since the block: another round cannot help');
+  assert.match(unchanged.systemMessage, /still fail/, 'the user is told');
+  for (const n of [5, 6, 7]) {
+    change(n);
+    assert.strictEqual(stop().decision, 'block', 'released: the next task gets all three rounds');
+  }
   fs.unlinkSync(path.join(r.dir, 'BROKEN'));
   assert.deepStrictEqual(r.run(['hook', 'stop'], { session_id: 's1' }).json(), {});
   r.run(['hook', 'prompt'], { session_id: 'late', prompt: 'hello there friend' });

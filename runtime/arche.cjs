@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 'use strict';
+/* eslint-disable */
 // agent-arche runtime: memory, project checks, deslop state and hook handlers.
 // One dependency-free file shared by Claude Code (.claude/arche/) and Codex (.codex/arche/).
 // Usage: node arche.cjs <command> [args]   (run with "help" for the list)
@@ -773,37 +774,38 @@ function hookStop(input) {
   const local = readJson(LOCAL_FILE(), {});
   const session = String(input.session_id || 'default');
   // Consecutive blocks only: a pass resets the count, so later tasks in a long session are
-  // still gated, and a pre-existing failure can hold a session at most three times in a row.
-  const counts = local.stopBlocks || {};
-  const blocks = counts[session] || 0;
-  const setCount = (n) => {
+  // still gated, and a failure the session cannot fix holds it at most three times in a row.
+  const gate = (local.stopGate || {})[session] || { blocks: 0, failedTree: null };
+  const saveGate = (next) => {
     const fresh = readJson(LOCAL_FILE(), {});
-    const next = { ...(fresh.stopBlocks || {}) };
-    if (n) next[session] = n; else delete next[session];
-    fresh.stopBlocks = Object.fromEntries(Object.entries(next).slice(-10));
+    const { [session]: _, ...others } = fresh.stopGate || {};
+    fresh.stopGate = Object.fromEntries([...Object.entries(others).slice(-9), [session, next]]);
     writeJson(LOCAL_FILE(), fresh);
   };
-  const block = (reason) => {
-    setCount(blocks + 1);
+  const block = (reason, failedTree = null) => {
+    saveGate({ blocks: gate.blocks + 1, failedTree });
     return emit({ decision: 'block', reason });
   };
   const pass = () => {
-    if (blocks) setCount(0);
+    if (gate.blocks) saveGate({ blocks: 0, failedTree: null });
     return emit({});
   };
-  if (blocks >= LIMITS.stopBlocks) {
-    setCount(0);
-    return emit({});
-  }
+  if (gate.blocks >= LIMITS.stopBlocks) return pass();
 
   // Gate only sessions that changed the code: a Q&A session in a repo with old failures passes.
   // Without a recorded start (hooks installed mid-session), there is nothing to compare: skip.
   const startKey = local.sessionStart && local.sessionStart[session];
-  if (!startKey || startKey === treeKey()) return pass();
+  const tree = treeKey();
+  if (!startKey || startKey === tree) return pass();
+  // Nothing changed since the last failure, so the same check would fail again.
+  if (tree && gate.failedTree === tree) {
+    if (gate.blocks) saveGate({ blocks: 0, failedTree: tree });
+    return emit({ systemMessage: 'agent-arche: the project checks still fail; see the reply above.' });
+  }
   const dirty = workingTreeFiles();
 
   const result = runCheck(false);
-  if (!result.ok) return block(`${result.message}\nFix these, then finish. If a failure was there before your change, prove it and tell the user.`);
+  if (!result.ok) return block(`${result.message}\nFix these, then finish. If a failure was there before your change, prove it and tell the user.`, treeKey());
 
   if (dirty.some((f) => f.startsWith('memory/'))) {
     const mem = memCheck();

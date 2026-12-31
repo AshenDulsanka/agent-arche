@@ -51,7 +51,8 @@ Design rules for hooks:
 - SessionStart output depends only on files in the repo, so it is identical across sessions and the
   prompt cache holds.
 - The Stop gate runs only for sessions that changed the tree, caches results by a hash of HEAD plus
-  the working-tree diff, and gives up after three blocks so a pre-existing failure cannot trap a session.
+  the working-tree diff, does not repeat a failure when nothing changed since, and gives up after
+  three blocks so a pre-existing failure cannot trap a session.
 - The safety hook fails closed: a crash denies the command. The other hooks fail open.
 
 ## Subagents

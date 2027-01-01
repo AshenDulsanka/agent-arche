@@ -630,6 +630,7 @@ const ARCHE_CMD = `node .${PLATFORM}/arche/arche.cjs`;
 
 const STEPS = 'Every step re-sends the whole conversation, so take few, full steps: put independent searches, reads and edits in one step, read only the parts of large files you need, and run the checks once when the change is complete.';
 const TESTS = 'Every change in behaviour comes with a test that fails without it, in the nearest existing test file. Before finishing, compare the result with each point of the request.';
+const LARGE_CHANGE = 'After a larger change the Stop hook asks for a second look, and the full test suites run next to it. So finish as soon as the code is complete and its own tests pass; do not run the full suites before that.';
 
 const ROUTING = {
   claude: 'Delegate to subagents only when it saves main context: Explore for wide searches or reading many files; test-runner for test/build runs with long output; reviewer for diff-review or thermo-nuclear-code-quality-review in a fresh context. Do short lookups and all implementation yourself. Run independent subagents in parallel.',
@@ -658,6 +659,7 @@ function hookSessionStart(input) {
   const out = [STEPS, TESTS];
   if (fs.existsSync(path.join(__dirname, '..', 'agents'))) out.push(ROUTING[PLATFORM]);
   const cfg = config();
+  if (cfg.secondLookLines > 0) out.push(LARGE_CHANGE);
   if (cfg.checks.fast || cfg.checks.full) {
     out.push(`Before saying work is done, \`${ARCHE_CMD} check\` must pass (the Stop hook enforces it).`);
   }
@@ -897,16 +899,19 @@ function droppedLines(part, file, old) {
 }
 
 const LOOKER = {
-  claude: 'Start one fresh subagent (Agent tool, `general-purpose`, model: "opus", run_in_background: false)',
-  codex: 'Spawn one fresh agent',
+  claude: (model) => `one fresh subagent (Agent tool, \`general-purpose\`, model: "${model}", run_in_background: false)`,
+  codex: () => 'one fresh agent',
 };
 
 function secondLook(head) {
   return [
-    `Second look before you finish. ${LOOKER[PLATFORM]} that has not seen this work, wait for it, and give it the user's request word for word and this task:`,
-    `"Read \`git diff ${head}\` and the untracked files, then the code around them. Go through the request sentence by sentence and report each point that is missing or only partly done. Follow every new or changed value, field and rule to each place that stores, checks, sends or shows it, database constraints and migrations included. Then try to break it: two people at once, retries, late or repeated calls, expired sessions and deadlines, deleted and restored records, every role, ids that belong to someone else. Do not stop at reading: for each suspicion write a small throwaway test and run it with the project's own test commands, integration tests included when they can run here. Report only what you proved, with file:line, the steps and the output you saw, and what you could not run. No style remarks. Do not change the work itself, and delete your throwaway files at the end."`,
-    'Fix every proven finding, with a test. A missing request point, lost or leaked data, wrong money or a broken permission is never a decision for the user: fix it, also when it is extra work. Ask the user only when the request allows both answers and neither breaks anything.',
-    'Then let the same agent run its proofs again on the fixed code and look at the fixes themselves. Repeat until it finds nothing serious, at most three rounds, and run the checks.',
+    'Second look before you finish. Start both of these now, side by side:',
+    '1. The full test suites that have not run on this code yet, integration tests included, in one background command. Nothing else runs them, so do not wait for them first.',
+    `2. Start ${LOOKER[PLATFORM]('opus')} that has not seen this work, and give it the user's request word for word and this task:`,
+    `"Read \`git diff ${head}\` and the untracked files, then the code around them, several files per step. Go through the request sentence by sentence and report each point that is missing or only partly done. Follow every new or changed value, field and rule to each place that stores, checks, sends or shows it, database constraints and migrations included. Then try to break it: two people at once, retries, late or repeated calls, expired sessions and deadlines, deleted and restored records, every role, ids that belong to someone else. Do not stop at reading: collect your suspicions, write a small test for each in one new test file, and run that file with the project's own test command. The full suites, lint and type checks already run elsewhere, so leave them out. Report only what you proved, with file:line and the output you saw, and what you could not run. No style remarks. Do not change the work itself. Keep in your file only the tests that fail because of a proven problem, stating the right behaviour, and name the file."`,
+    'Fix every proven finding, all in one go, until its tests pass. Then move those tests into the project\'s test files and delete the extra file. A missing request point, lost or leaked data, wrong money or a broken permission is never a decision for the user: fix it, also when it is extra work. Ask the user only when the request allows both answers and neither breaks anything. While you fix, run only the tests of what you touch.',
+    `If a finding was that serious, fixes can break something new: start ${LOOKER[PLATFORM]('sonnet')}, not the first one again. Give it each finding, what you changed for it and in which files, and the same way of working, but only to break those fixes and what they touch. Fix what it proves. There is no third look.`,
+    'At the end run the full suites and the checks once on the final code, in one command. After a failure rerun only what failed.',
   ].join('\n');
 }
 

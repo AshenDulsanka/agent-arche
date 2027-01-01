@@ -133,6 +133,7 @@ test('session start is small, stable and carries routing, manifest and stale car
   assert.strictEqual(a, b, 'identical input must give identical context (prompt cache)');
   assert.match(a, /Explore for wide searches/);
   assert.match(a, /in one step/);
+  assert.match(a, /do not run the full suites before that/);
   assert.match(a, /test that fails without it/);
   assert.match(a, /Purpose: test/);
   assert.match(a, /GOT-001/);
@@ -368,7 +369,10 @@ test('second look: asked once per sizeable change, again only after another one'
   const look = r.stop('l');
   assert.strictEqual(look.decision, 'block');
   assert.match(look.reason, /word for word/);
-  assert.match(look.reason, /throwaway test and run it/, 'the reviewer proves bugs by running code');
+  assert.match(look.reason, /write a small test for each/, 'the reviewer proves bugs by running code');
+  assert.match(look.reason, /full test suites .* background/, 'the suites run next to the reviewer, not before it');
+  assert.match(look.reason, /move those tests into the project's test files/, 'proofs are kept, not written again');
+  assert.match(look.reason, /no third look/);
   assert.match(look.reason, /never a decision for the user/, 'missing points are fixed, not handed back');
   assert.match(look.reason, new RegExp(r.sh('rev-parse', '--short', 'HEAD').stdout.trim()));
   r.write('src/new.js', r.lines(70));
@@ -388,6 +392,7 @@ test('second look: work from before the session does not count, and it can be tu
   r.write('.agent-arche/config.json', JSON.stringify({ secondLookLines: 0 }));
   r.write('src/new.js', r.lines(90));
   assert.deepStrictEqual(r.stop('m'), {}, 'turned off');
+  assert.doesNotMatch(r.run(['hook', 'session-start'], { session_id: 'off' }).out, /second look/);
 });
 
 test('memory cards are Open Knowledge Format concepts', () => {

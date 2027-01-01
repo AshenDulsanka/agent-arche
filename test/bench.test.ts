@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { findCandidates, formatReport, type Result, writeInside } from "../bin/lib/bench.js";
+import { findCandidates, formatReport, removeManagedBlock, type Result, writeInside } from "../bin/lib/bench.js";
 
 const CLI = path.join(import.meta.dirname, "..", "bin", "cli.ts");
 const TSX = path.join(import.meta.dirname, "..", "node_modules", "tsx", "dist", "cli.mjs");
@@ -181,4 +181,27 @@ test("files are never written through a link that leaves the working copy", () =
   writeInside(inside, "AGENTS.md", "changed");
   assert.strictEqual(fs.readFileSync(path.join(outside, "keep.txt"), "utf8"), "mine");
   assert.strictEqual(fs.readFileSync(path.join(inside, "AGENTS.md"), "utf8"), "changed");
+
+  fs.linkSync(path.join(outside, "keep.txt"), path.join(inside, "hard.txt"));
+  writeInside(inside, "hard.txt", "changed");
+  const replacedRoot = `${inside}-root`;
+  fs.symlinkSync(outside, replacedRoot, "junction");
+  assert.throws(() => writeInside(replacedRoot, "keep.txt", "changed"), /link/);
+  assert.strictEqual(fs.readFileSync(path.join(outside, "keep.txt"), "utf8"), "mine");
+});
+
+test("instruction files that link out of the copy are dropped, links inside it are kept", () => {
+  const [folder, outside] = ["copy-", "out-"].map((name) => fs.mkdtempSync(path.join(os.tmpdir(), name)));
+  const block = "<!-- agent-arche:start -->\nmanaged\n<!-- agent-arche:end -->";
+  fs.writeFileSync(path.join(outside, "private.md"), `private\n${block}`);
+  fs.symlinkSync(path.join(outside, "private.md"), path.join(folder, "AGENTS.md"));
+  removeManagedBlock(folder);
+  assert.ok(!fs.existsSync(path.join(folder, "AGENTS.md")));
+  assert.match(fs.readFileSync(path.join(outside, "private.md"), "utf8"), /managed/);
+
+  fs.writeFileSync(path.join(folder, "AGENTS.md"), `own rules\n${block}`);
+  fs.symlinkSync("AGENTS.md", path.join(folder, "CLAUDE.md"));
+  removeManagedBlock(folder);
+  assert.strictEqual(fs.readFileSync(path.join(folder, "CLAUDE.md"), "utf8").trim(), "own rules");
+  assert.ok(fs.lstatSync(path.join(folder, "CLAUDE.md")).isSymbolicLink());
 });

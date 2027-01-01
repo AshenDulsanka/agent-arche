@@ -132,13 +132,13 @@ function exportTree(cwd: string, ref: string, dest: string): void {
 export function writeInside(root: string, file: string, content: string | Buffer): void {
   const parts = path.normalize(file).split(path.sep);
   const isLink = (target: string) => fs.lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink() ?? false;
-  for (let depth = 1; depth < parts.length; depth += 1) {
+  for (let depth = 0; depth < parts.length; depth += 1) {
     if (isLink(path.join(root, ...parts.slice(0, depth)))) throw new Error(`${file} goes through a link, so it was not written.`);
   }
   const target = path.join(root, file);
-  if (isLink(target)) fs.unlinkSync(target);
   fs.mkdirSync(path.dirname(target), { recursive: true });
-  fs.writeFileSync(target, content);
+  fs.rmSync(target, { force: true });
+  fs.writeFileSync(target, content, { flag: "wx" });
 }
 
 function addHiddenFiles(cwd: string, commit: string, files: string[], dest: string): void {
@@ -219,10 +219,14 @@ function removeHarness(folder: string): void {
   removeManagedBlock(folder);
 }
 
-function removeManagedBlock(folder: string): void {
+export function removeManagedBlock(folder: string): void {
+  const inside = fs.realpathSync(folder) + path.sep;
   for (const name of ["AGENTS.md", "CLAUDE.md"]) {
     const file = path.join(folder, name);
-    if (fs.existsSync(file)) writeInside(folder, name, fs.readFileSync(file, "utf8").replace(MANAGED_BLOCK, "\n"));
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (stat?.isSymbolicLink()) {
+      if (!fs.existsSync(file) || !fs.realpathSync(file).startsWith(inside)) fs.unlinkSync(file);
+    } else if (stat) writeInside(folder, name, fs.readFileSync(file, "utf8").replace(MANAGED_BLOCK, "\n"));
   }
 }
 
@@ -245,7 +249,7 @@ function parseReport(text: string): { total_cost_usd?: number; is_error?: boolea
 async function session(config: Config, folder: string, request: string): Promise<Pick<Result, "usd" | "minutes" | "sessionError">> {
   const settings = `${folder}.settings.json`;
   const allow = ["Read", "Edit", "Write", "Glob", "Grep", "Skill", "Agent", "TodoWrite", ...config.allow.map((name) => `Bash(${name} *)`)];
-  fs.writeFileSync(settings, JSON.stringify({ permissions: { allow } }));
+  writeInside(path.dirname(settings), path.basename(settings), JSON.stringify({ permissions: { allow } }));
   const command = [
     "claude", "-p", "--output-format", "json", "--setting-sources", "project", "--strict-mcp-config", "--permission-mode", "acceptEdits",
     "--max-budget-usd", String(config.maxUsd), "--settings", settings,

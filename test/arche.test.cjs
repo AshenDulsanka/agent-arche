@@ -351,6 +351,12 @@ test('mem verify: changes the frontmatter only, not the same words in the text',
   assert.match(front, /^stale_after: "20[3-9]\d|^stale_after: "202[7-9]/m);
   assert.match(front, /^verified: \{ by:/m);
   assert.match(body, /stale_after: "2020-01-01"\nverified: never/);
+
+  r.write('memory/cards/DEC-002.md', 'Just a note without fields.\n');
+  const plain = r.run(['mem', 'verify', 'DEC-002']);
+  assert.strictEqual(plain.code, 1);
+  assert.match(plain.err, /no frontmatter/);
+  assert.strictEqual(fs.readFileSync(path.join(r.dir, 'memory/cards/DEC-002.md'), 'utf8'), 'Just a note without fields.\n');
 });
 
 test('second look: asked once per sizeable change, again only after another one', () => {

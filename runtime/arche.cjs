@@ -350,6 +350,7 @@ function memVerify(id) {
   const card = loadCards().find((c) => c.id === id);
   if (!card) return fail(`no card ${id}`);
   if (card.old) return fail(`${card.file} uses the old card format; run mem migrate first`);
+  if (!/^---\r?\n[\s\S]*?\r?\n---(\r?\n|$)/.test(card.raw)) return fail(`${card.file} has no frontmatter; add it first`);
   let text = setFrontmatterField(card.raw, 'x-verified-commit', `"${git(['rev-parse', '--short', 'HEAD']) || ''}"`);
   text = setFrontmatterField(text, 'stale_after', `"${isoDate(LIMITS.reviewDays)}"`);
   text = setFrontmatterField(text, 'verified', actorEvent());

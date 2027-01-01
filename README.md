@@ -164,7 +164,7 @@ npx agent-arche bench report
 - The first command that needs it creates `.agent-arche/bench/config.json`. Set `setup` (install dependencies), `test` (a list with the program and its arguments; `{file}` is one test file) and `check` (lint and types) for your project. `allow` lists the shell programs a session may use.
 - `add` keeps a commit only if its tests fail on the code before it and pass on the code after it.
 - You write the request. Name every export, route and message the tests rely on; otherwise a good solution fails for using another name.
-- Each session gets a copy of the code without your git history, so the real solution is not in reach. It ignores your personal Claude settings.
+- Each session gets a copy of the code without your git history, so the real solution is not in reach. It ignores your personal Claude settings and instructions. On Windows, Claude Code needs Git Bash for this.
 - The agent-arche side keeps the project memory and `.agent-arche/config.json` of that time. Other skills and agents in the repo are left out on both sides.
 - Every session uses your Claude plan or API credit, at most `maxUsd` each. Finished sessions are kept, so an interrupted run continues where it stopped. The finished copies stay in your temp folder so you can read them; `results.jsonl` names each one.
 - Hidden tests miss bugs they do not cover. Read the finished work too; the report says when there are too few tasks to conclude anything.

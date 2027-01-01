@@ -174,7 +174,7 @@ function readConfig(cwd: string): Config {
 }
 
 function newFolder(name: string): string {
-  const own = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "agent-arche-bench-"));
+  const own = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), "agent-arche-bench-"));
   return path.join(own, `${name}-${own.slice(-6).toLowerCase()}`);
 }
 
@@ -237,6 +237,15 @@ function installHarness(folder: string): void {
   if (run.status !== 0) throw new Error(`Installing agent-arche failed: ${(run.stdout + run.stderr).slice(-800)}`);
 }
 
+export function instructionsAbove(folder: string): string[] {
+  const above: string[] = [];
+  for (let dir = path.dirname(folder); ; dir = path.dirname(dir)) {
+    const base = dir.replace(/\\/g, "/").replace(/\/$/, "");
+    above.push(`${base}/CLAUDE.md`, `${base}/CLAUDE.local.md`, `${base}/.claude/**`);
+    if (dir === path.dirname(dir)) return above;
+  }
+}
+
 function parseReport(text: string): { total_cost_usd?: number; is_error?: boolean; subtype?: string; result?: string } | null {
   try {
     return JSON.parse(text);
@@ -248,9 +257,9 @@ function parseReport(text: string): { total_cost_usd?: number; is_error?: boolea
 async function session(config: Config, folder: string, request: string): Promise<Pick<Result, "usd" | "minutes" | "sessionError">> {
   const settings = `${folder}.settings.json`;
   const allow = ["Read", "Edit", "Write", "Glob", "Grep", "Skill", "Agent", "TodoWrite", ...config.allow.map((name) => `Bash(${name} *)`)];
-  writeInside(path.dirname(settings), path.basename(settings), JSON.stringify({ permissions: { allow } }));
+  writeInside(path.dirname(settings), path.basename(settings), JSON.stringify({ permissions: { allow }, claudeMdExcludes: instructionsAbove(folder) }));
   const command = [
-    "claude", "-p", "--output-format", "json", "--setting-sources", "project", "--strict-mcp-config", "--permission-mode", "acceptEdits",
+    "claude", "-p", "--output-format", "json", "--setting-sources", "project", "--strict-mcp-config", "--permission-mode", "acceptEdits", "--disallowedTools", "PowerShell",
     "--max-budget-usd", String(config.maxUsd), "--settings", settings,
     ...(config.model ? ["--model", config.model] : []),
     ...(config.effort ? ["--effort", config.effort] : []),

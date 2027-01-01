@@ -112,6 +112,10 @@ test("run compares both versions on hidden tests and never leaks the answer", ()
     assert.strictEqual(seen.history, 1, "only the start commit");
     assert.strictEqual(seen.hidden, false);
     assert.deepStrictEqual(seen.secrets, []);
+    assert.strictEqual(seen.args[seen.args.indexOf("--disallowedTools") + 1], "PowerShell", "only the allowed shell programs run");
+    const settings = JSON.parse(fs.readFileSync(seen.args[seen.args.indexOf("--settings") + 1], "utf8"));
+    assert.ok(settings.claudeMdExcludes.includes(`${path.dirname(path.dirname(folder)).replace(/\\/g, "/")}/.claude/**`), "instructions above the copy are left out");
+    assert.strictEqual(fs.realpathSync.native(folder), folder, "no short Windows names, which Claude refuses to edit");
     assert.ok(!fs.existsSync(path.join(folder, ".claude/skills/own")), `${arm} starts without the repo's own harness`);
     for (const file of ["memory/manifest.md", ".agent-arche/config.json"]) {
       assert.strictEqual(fs.existsSync(path.join(folder, file)), arm === "arche", `${arm}: ${file}`);

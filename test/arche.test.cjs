@@ -311,6 +311,7 @@ test('test guard: a changed existing check is questioned once, additions and mov
   assert.match(asked.reason, /test\/price\.test\.cjs:3.*price\(2\), 20/);
   assert.doesNotMatch(asked.reason, /price\(1\)/);
   assert.match(asked.reason, /git show [0-9a-f]+:test\/price\.test\.cjs/, 'says how to get the old test back');
+  assert.match(asked.reason, /End with the whole report[^\n]*$/, 'the last message still covers all of the work');
   assert.deepStrictEqual(r.stop('g'), {}, 'asks once about the same change');
 });
 

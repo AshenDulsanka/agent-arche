@@ -888,10 +888,12 @@ function secondLook(head) {
   const own = fs.existsSync(path.join(__dirname, '..', 'agents', PLATFORM === 'claude' ? 'reviewer.md' : 'reviewer.toml'));
   return [
     `Second look before you finish. ${LOOKER[PLATFORM](own)} that has not seen this work, wait for it, and give it the user's request word for word and this task:`,
-    `"Read \`git diff ${head}\` and the untracked files, then the code around them. Report every point of the request that is missing or only partly done, and every real bug: edge cases, callers and screens that were missed, wrong order of steps, behaviour that changed without being asked. Try inputs that could break it. Each finding needs file:line and the input or steps that fail. No style remarks. Do not edit files."`,
-    'Check each finding against the code, fix the real ones with a test, run the checks, then finish. Tell the user about anything left open.',
+    `"Read \`git diff ${head}\` and the untracked files, then the code around them. Go through the request point by point and report each one that is missing or only partly done. Follow every new or changed value, field and rule to each place that stores, checks, sends or shows it, database constraints and migrations included. Report every real bug: edge cases, callers and screens that were missed, wrong order of steps, behaviour that changed without being asked. Try inputs that could break it. Each finding needs file:line and the input or steps that fail. No style remarks. Do not edit files."`,
+    'Check each finding against the code, fix the real ones with a test and run the checks. Leave one open only when the user has to decide it, not because it is extra work.',
   ].join('\n');
 }
+
+const FULL_REPORT = 'Your last message is the only one the user reads. End with the whole report, not only this step: what you built, how it was checked and what was not, existing tests you changed and why, and what the user has to decide.';
 
 // What still has to be looked at before the session may finish, or null. Each question is asked once.
 function reviewQuestion(session) {
@@ -914,6 +916,7 @@ function reviewQuestion(session) {
   const look = min > 0 && count - base.lines >= Math.max(min, (base.looked || 0) / 2);
   if (look) asks.push(secondLook(base.head));
   if (!asks.length) return null;
+  asks.push(FULL_REPORT);
   const fresh = readJson(LOCAL_FILE(), {});
   fresh.reviewBase[session] = { ...base, askedTests: key, ...(look && { lines: count, looked: count }) };
   writeJson(LOCAL_FILE(), fresh);

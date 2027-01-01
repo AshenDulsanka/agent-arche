@@ -165,6 +165,7 @@ npx agent-arche bench report
 - `add` keeps a commit only if its tests fail on the code before it and pass on the code after it.
 - You write the request. Name every export, route and message the tests rely on; otherwise a good solution fails for using another name.
 - Each session gets a copy of the code without your git history, so the real solution is not in reach. It ignores your personal Claude settings.
+- The agent-arche side keeps the project memory and `.agent-arche/config.json` of that time. Other skills and agents in the repo are left out on both sides.
 - Every session uses your Claude plan or API credit, at most `maxUsd` each. Finished sessions are kept, so an interrupted run continues where it stopped.
 - Hidden tests miss bugs they do not cover. Read the finished work too; the report says when there are too few tasks to conclude anything.
 

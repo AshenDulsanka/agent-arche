@@ -15,7 +15,8 @@ const request = fs.readFileSync(0, 'utf8');
 const seen = { request, args: process.argv.slice(2), history: require('node:child_process').execSync('git log --oneline').toString().trim().split('\\n').length, hidden: fs.existsSync('test/sum.test.cjs'), secrets: Object.keys(process.env).filter((k) => k.startsWith('ORCA_')) };
 fs.writeFileSync('seen.json', JSON.stringify(seen));
 if (fs.existsSync('.claude/arche/arche.cjs')) fs.writeFileSync('src/sum.cjs', 'module.exports = (a, b) => a + b;');
-console.log(JSON.stringify({ total_cost_usd: 0.5, is_error: false }));
+const signedOut = fs.existsSync('signed-out');
+console.log(JSON.stringify({ total_cost_usd: signedOut ? 0 : 0.5, is_error: signedOut, result: signedOut ? 'Please run /login' : 'Done' }));
 `;
 
 function project() {
@@ -50,6 +51,8 @@ function withFeature() {
   const repo = project();
   repo.write("src/sum.cjs", "module.exports = () => 0;");
   repo.write(".claude/skills/own/SKILL.md", "own");
+  repo.write(".agent-arche/config.json", JSON.stringify({ checks: { fast: "node --check src/sum.cjs" } }));
+  repo.write("memory/manifest.md", "Numbers are whole.");
   repo.commit("start");
   repo.write("src/sum.cjs", "module.exports = (a, b) => a + b;");
   repo.write("test/fixtures/two.json", "2");
@@ -109,6 +112,10 @@ test("run compares both versions on hidden tests and never leaks the answer", ()
     assert.strictEqual(seen.hidden, false);
     assert.deepStrictEqual(seen.secrets, []);
     assert.ok(!fs.existsSync(path.join(folder, ".claude/skills/own")), `${arm} starts without the repo's own harness`);
+    for (const file of ["memory/manifest.md", ".agent-arche/config.json"]) {
+      assert.strictEqual(fs.existsSync(path.join(folder, file)), arm === "arche", `${arm}: ${file}`);
+    }
+    if (arm === "arche") assert.strictEqual(fs.readFileSync(path.join(folder, "memory/manifest.md"), "utf8"), "Numbers are whole.");
   }
 
   assert.doesNotMatch(repo.bench("run", "--tries=1").output, /: solved/, "finished sessions are not repeated");
@@ -118,10 +125,12 @@ test("run leaves out a session that could not start, and a later run tries it ag
   const repo = withFeature();
   repo.bench("add", repo.feature);
   fs.writeFileSync(repo.request, "Add two numbers.");
-  repo.write(".agent-arche/bench/config.json", JSON.stringify({ test: "node --test {file}", check: "", setup: "exit 3" }));
-  const broken = repo.bench("run", "--tries=1");
-  assert.strictEqual(broken.status, 1);
-  assert.match(broken.output, /not counted/);
+  for (const [setup, reason] of [["exit 3", /not counted.*failed in/], ["echo > signed-out", /not counted.*run \/login/]] as const) {
+    repo.write(".agent-arche/bench/config.json", JSON.stringify({ test: "node --test {file}", check: "", setup }));
+    const broken = repo.bench("run", "--tries=1");
+    assert.strictEqual(broken.status, 1);
+    assert.match(broken.output, reason);
+  }
   repo.write(".agent-arche/bench/config.json", JSON.stringify({ test: "node --test {file}", check: "" }));
   assert.match(repo.bench("run", "--tries=1").output, /agent-arche\s+1\/1\s+-/);
 });

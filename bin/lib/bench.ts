@@ -43,7 +43,7 @@ export interface Candidate {
 const TEST_FILE = /\.(test|spec)\.[a-z]+$|_test\.(go|py|rb|exs)$|(^|\/)test_[^/]+\.py$/;
 const TEST_SUPPORT = /(^|\/)(tests?|__tests__|spec|fixtures)\//;
 const NOT_SOURCE = /\.(md|json|lock|svg|snap)$|(^|\/)(pnpm-lock|package-lock|yarn\.lock)/;
-const HARNESS = [".claude", ".codex", ".agents", ".agent-arche"];
+const HARNESS = [".claude", ".codex", ".agents"];
 const MANAGED_BLOCK = /\n*<!-- agent-arche:start -->[\s\S]*?<!-- agent-arche:end -->\n*/g;
 const PARENT_SESSION = /^(ORCA_|CLAUDECODE$|CLAUDE_PROJECT_DIR$|CLAUDE_CODE_(ENTRYPOINT|SESSION_ID|CHILD_SESSION|SSE_PORT)$)/;
 const TODO = "TODO";
@@ -192,9 +192,13 @@ export async function addTask(cwd: string, ref: string): Promise<string> {
 }
 
 function removeHarness(folder: string): void {
-  for (const entry of HARNESS) fs.rmSync(path.join(folder, entry), { recursive: true, force: true });
-  const memory = path.join(folder, "memory");
-  if (fs.existsSync(path.join(memory, "manifest.md"))) fs.rmSync(memory, { recursive: true, force: true });
+  const entries = [...HARNESS, ".agent-arche"];
+  if (fs.existsSync(path.join(folder, "memory", "manifest.md"))) entries.push("memory");
+  for (const entry of entries) fs.rmSync(path.join(folder, entry), { recursive: true, force: true });
+  removeManagedBlock(folder);
+}
+
+function removeManagedBlock(folder: string): void {
   for (const name of ["AGENTS.md", "CLAUDE.md"]) {
     const file = path.join(folder, name);
     if (fs.existsSync(file)) fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace(MANAGED_BLOCK, "\n"));
@@ -202,9 +206,19 @@ function removeHarness(folder: string): void {
 }
 
 function installHarness(folder: string): void {
+  for (const entry of HARNESS) fs.rmSync(path.join(folder, entry), { recursive: true, force: true });
+  removeManagedBlock(folder);
   const cli = [...process.execArgv, process.argv[1], "--platform=claude", "--subagents", "--yes", "--no-init"];
   const run = spawnSync(process.execPath, cli, { cwd: folder, encoding: "utf8" });
   if (run.status !== 0) throw new Error(`Installing agent-arche failed: ${(run.stdout + run.stderr).slice(-800)}`);
+}
+
+function parseReport(text: string): { total_cost_usd?: number; is_error?: boolean; subtype?: string; result?: string } | null {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
 }
 
 async function session(config: Config, folder: string, request: string): Promise<Pick<Result, "usd" | "minutes" | "sessionError">> {
@@ -221,19 +235,18 @@ async function session(config: Config, folder: string, request: string): Promise
   const started = Date.now();
   const run = await shell(command, folder, request, env);
   const minutes = (Date.now() - started) / 60_000;
-  try {
-    const report = JSON.parse(run.stdout) as { total_cost_usd?: number; is_error?: boolean; subtype?: string };
-    return { usd: report.total_cost_usd ?? 0, minutes, sessionError: report.is_error ? report.subtype ?? "error" : null };
-  } catch {
-    throw new Error(`Claude did not run: ${(run.stderr || run.stdout || "no output").trim().slice(-300)}`);
+  const report = parseReport(run.stdout);
+  if (!report || (report.is_error && !report.total_cost_usd)) {
+    throw new Error(`Claude did not run: ${(report?.result || run.stderr || run.stdout || "no output").trim().slice(-300)}`);
   }
+  return { usd: report.total_cost_usd ?? 0, minutes, sessionError: report.is_error ? report.subtype ?? "error" : null };
 }
 
 async function attempt(cwd: string, config: Config, task: string, arm: Arm, number: number): Promise<Result> {
   const folder = emptyFolder(cwd, `${task}-${arm}-${number}`);
   exportTree(cwd, `${task}^`, folder);
-  removeHarness(folder);
   if (arm === "arche") installHarness(folder);
+  else removeHarness(folder);
   git(folder, ["init", "--quiet", "--initial-branch=main"]);
   git(folder, ["add", "--all"]);
   git(folder, ["-c", "user.name=bench", "-c", "user.email=bench@example.invalid", "-c", "commit.gpgsign=false", "commit", "--quiet", "--no-verify", "-m", "start"]);

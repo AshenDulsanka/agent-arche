@@ -40,7 +40,7 @@ flowchart TB
 | UserPromptSubmit | yes | yes | Up to 3 memory summaries, only on a clear match |
 | PreToolUse (shell) | yes | yes | Blocks destructive commands and `.env` reads; push gate |
 | PostToolUse (edits) | yes | yes (`apply_patch`) | Per-file lint when `checks.file` is set |
-| Stop | yes | yes | Fast checks (cached), memory check, one deslop reminder |
+| Stop | yes | yes | Fast checks (cached), test guard, second look, memory check, one deslop reminder |
 | PreCompact | yes | yes | What compaction must keep |
 
 Design rules for hooks:
@@ -55,6 +55,8 @@ Design rules for hooks:
 - The Stop gate runs only for sessions that changed the tree, caches results by a hash of HEAD plus
   the working-tree diff, does not repeat a failure when nothing changed since, and gives up after
   three blocks so a pre-existing failure cannot trap a session.
+- The test guard and the second look only ask; they never block for good. Both compare with the commit the
+  session started on, and leave out edits that were there before it.
 - The safety hook fails closed: a crash denies the command. The other hooks fail open.
 
 ## Subagents

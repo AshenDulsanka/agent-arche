@@ -148,6 +148,7 @@ What the harness does:
 - **Less re-reading:** subagents absorb wide searches and long logs; tool and MCP output is capped; compaction keeps decisions and failures and drops re-readable content.
 - **No wasted gates:** checks are cached per working tree, skipped for sessions that changed nothing, and capped at three blocks.
 - **Less rework:** the Stop and push gates catch failures before a reviewer does.
+- **Done means done:** before a session may finish, edits to existing tests have to be justified, and a fresh agent compares a larger change with the request and looks for bugs. This costs more per task. Set `"secondLookLines": 0` in `.agent-arche/config.json` to turn the second look off.
 
 ## Repository layout
 

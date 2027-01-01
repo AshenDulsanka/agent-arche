@@ -288,3 +288,67 @@ test('stop gate: a failure is not reused when files changed while the check ran'
   assert.strictEqual(stop().decision, 'block', 'late.ts was never checked');
   assert.strictEqual(stop().decision, undefined, 'the tree was stable this time');
 });
+
+function reviewRepo() {
+  const r = repo();
+  r.write('test/price.test.cjs', "const assert = require('assert');\nassert.equal(price(1), 10);\nassert.equal(price(2), 20);\n");
+  r.write('src/price.js', 'module.exports = 1;\n');
+  r.sh('add', '-A'); r.sh('commit', '-qm', 'tests');
+  const start = (id) => r.run(['hook', 'session-start'], { session_id: id });
+  const stop = (id) => r.run(['hook', 'stop'], { session_id: id, stop_hook_active: true }).json();
+  const lines = (n, from = 0) => Array.from({ length: n }, (_, i) => `const v${i + from} = ${i};`).join('\n') + '\n';
+  return { ...r, start, stop, lines };
+}
+
+test('test guard: a changed existing check is questioned once, additions and moves are not', () => {
+  const r = reviewRepo();
+  r.start('g');
+  r.write('test/price.test.cjs', "const assert = require('assert');\nconst extra = 1;\n  assert.equal(price(1), 10);\nassert.equal(price(2), 20);\nassert.equal(price(3), 30);\n");
+  assert.deepStrictEqual(r.stop('g'), {}, 'new checks and new indentation are fine');
+  r.write('test/price.test.cjs', "const assert = require('assert');\nassert.equal(price(1), 10);\nassert.equal(price(2), 25);\n");
+  const asked = r.stop('g');
+  assert.strictEqual(asked.decision, 'block');
+  assert.match(asked.reason, /test\/price\.test\.cjs:3.*price\(2\), 20/);
+  assert.doesNotMatch(asked.reason, /price\(1\)/);
+  assert.deepStrictEqual(r.stop('g'), {}, 'asks once about the same change');
+});
+
+test('test guard: sees deleted tests and committed changes, ignores edits made before the session', () => {
+  const r = reviewRepo();
+  r.write('test/old.test.cjs', 'check(1);\n');
+  r.sh('add', '-A'); r.sh('commit', '-qm', 'old');
+  r.write('test/price.test.cjs', "const assert = require('assert');\nassert.equal(price(1), 11);\n");
+  r.start('d');
+  fs.unlinkSync(path.join(r.dir, 'test', 'old.test.cjs'));
+  r.sh('add', 'test/old.test.cjs'); r.sh('commit', '-qm', 'drop');
+  const asked = r.stop('d');
+  assert.match(asked.reason, /test\/old\.test\.cjs:1/);
+  assert.doesNotMatch(asked.reason, /price\.test/, 'the user had already changed this file');
+});
+
+test('second look: asked once per sizeable change, again only after another one', () => {
+  const r = reviewRepo();
+  r.start('l');
+  r.write('src/price.js', r.lines(5));
+  assert.deepStrictEqual(r.stop('l'), {}, 'small change');
+  r.write('src/new.js', r.lines(60));
+  const look = r.stop('l');
+  assert.strictEqual(look.decision, 'block');
+  assert.match(look.reason, /word for word/);
+  assert.match(look.reason, new RegExp(r.sh('rev-parse', '--short', 'HEAD').stdout.trim()));
+  r.write('src/new.js', r.lines(70));
+  assert.deepStrictEqual(r.stop('l'), {}, 'fixing its findings does not start another');
+  r.write('src/more.js', r.lines(60));
+  assert.strictEqual(r.stop('l').decision, 'block', 'a further sizeable change is looked at again');
+});
+
+test('second look: work from before the session does not count, and it can be turned off', () => {
+  const r = reviewRepo();
+  r.write('src/mine.js', r.lines(200));
+  r.start('m');
+  r.write('src/price.js', r.lines(5));
+  assert.deepStrictEqual(r.stop('m'), {});
+  r.write('.agent-arche/config.json', JSON.stringify({ secondLookLines: 0 }));
+  r.write('src/new.js', r.lines(90));
+  assert.deepStrictEqual(r.stop('m'), {}, 'turned off');
+});

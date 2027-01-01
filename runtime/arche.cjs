@@ -24,6 +24,7 @@ const LIMITS = {
   promptHits: 3,
   outputLines: 40,
   stopBlocks: 3,
+  secondLookLines: 40,
 };
 
 // ─── paths and files ─────────────────────────────────────────────────────────
@@ -85,6 +86,7 @@ function config() {
   const detected = detectChecks();
   return {
     baseBranch: saved.baseBranch || null,
+    secondLookLines: saved.secondLookLines ?? LIMITS.secondLookLines,
     checks: { ...detected, ...(saved.checks || {}) },
   };
 }
@@ -576,6 +578,11 @@ function rememberSessionStart(input) {
   const key = treeKey();
   if (!key) return;
   local.sessionStart = Object.fromEntries([...keep, [input.session_id, key]]);
+  const head = git(['rev-parse', '--short', 'HEAD']);
+  if (head) {
+    const base = { head, lines: changedLines(head), dirtyTests: workingTreeFiles().filter((f) => TEST_FILE.test(f)), askedTests: '' };
+    local.reviewBase = Object.fromEntries([...Object.entries(local.reviewBase || {}).slice(-9), [input.session_id, base]]);
+  }
   writeJson(LOCAL_FILE(), local);
 }
 
@@ -773,6 +780,81 @@ function hookPostEdit(input) {
   return emit({ decision: 'block', reason, hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: reason } });
 }
 
+// ─── review before finishing ─────────────────────────────────────────────────
+
+const TEST_FILE = /(?:(?:^|\/)(?:tests?|__tests__|specs?)\/.*|[._-](?:test|spec|integration|e2e)|(?:^|\/)test_[^/]*)\.(?:ts|tsx|js|jsx|cjs|mjs|py|go|rs|rb|java|kt|swift|cs|php|vue|svelte)$/i;
+const NOT_A_CHECK = /^(?:$|[{}()[\];,]+$|\/\/|\/?\*|#|import\b|from\b|(?:const|let|var)\b.*\brequire\()/;
+
+// Source lines added or removed since a commit, with new files counted in full.
+function changedLines(ref) {
+  const tracked = lines(git(['diff', '--numstat', '--no-ext-diff', ref])).map((l) => l.split('\t'));
+  const count = tracked.filter(([, , f]) => SOURCE_EXT.test(f)).reduce((n, [add, del]) => n + (Number(add) || 0) + (Number(del) || 0), 0);
+  return sourceFiles(untrackedFiles() || []).reduce((n, f) => n + (read(p(f)) || '').split('\n').length - 1, count);
+}
+
+// Lines of existing tests that are gone since a commit. A line that only moved or was indented is kept.
+function droppedChecks(base) {
+  const diff = git(['-c', 'core.quotePath=false', 'diff', '--unified=0', '--no-color', '--no-ext-diff', '--no-renames', base.head]) || '';
+  const dropped = [];
+  for (const part of diff.split(/^diff --git /m).slice(1)) {
+    const file = (/^--- a\/(.+)$/m.exec(part) || [])[1];
+    if (!file || !TEST_FILE.test(file) || base.dirtyTests.includes(file)) continue;
+    const body = part.slice(part.indexOf('\n@@') + 1).split('\n');
+    const added = new Set(body.filter((l) => l.startsWith('+')).map((l) => l.slice(1).trim()));
+    let line = 0;
+    for (const l of body) {
+      const hunk = /^@@ -(\d+)/.exec(l);
+      if (hunk) line = Number(hunk[1]);
+      else if (l.startsWith('-')) {
+        const text = l.slice(1).trim();
+        if (!NOT_A_CHECK.test(text) && !added.has(text)) dropped.push(`${file}:${line} ${text.slice(0, 140)}`);
+        line += 1;
+      }
+    }
+  }
+  return dropped;
+}
+
+const LOOKER = {
+  claude: (own) => `Start one fresh subagent (Agent tool, \`${own ? 'reviewer' : 'general-purpose'}\`, run_in_background: false)`,
+  codex: (own) => `Spawn one fresh ${own ? '`reviewer` ' : ''}agent`,
+};
+
+function secondLook(head) {
+  const own = fs.existsSync(path.join(__dirname, '..', 'agents', PLATFORM === 'claude' ? 'reviewer.md' : 'reviewer.toml'));
+  return [
+    `Second look before you finish. ${LOOKER[PLATFORM](own)} that has not seen this work, wait for it, and give it the user's request word for word and this task:`,
+    `"Read \`git diff ${head}\` and the untracked files, then the code around them. Report every point of the request that is missing or only partly done, and every real bug: edge cases, callers and screens that were missed, wrong order of steps, behaviour that changed without being asked. Try inputs that could break it. Each finding needs file:line and the input or steps that fail. No style remarks. Do not edit files."`,
+    'Check each finding against the code, fix the real ones with a test, run the checks, then finish. Tell the user about anything left open.',
+  ].join('\n');
+}
+
+// What still has to be looked at before the session may finish, or null. Each question is asked once.
+function reviewQuestion(session) {
+  const base = (readJson(LOCAL_FILE(), {}).reviewBase || {})[session];
+  if (!base) return null;
+  const asks = [];
+  const dropped = droppedChecks(base);
+  const key = dropped.join('\n');
+  if (key && key !== base.askedTests) {
+    asks.push([
+      'These checks were in existing tests before your change and are gone or different now:',
+      ...dropped.slice(0, 12).map((d) => `- ${d}`),
+      ...(dropped.length > 12 ? [`- … ${dropped.length - 12} more`] : []),
+      'An existing test states behaviour someone relies on. Where the request itself changes that behaviour, keep your edit and tell the user. Everywhere else, put the old check back unchanged and fix the code until it passes.',
+    ].join('\n'));
+  }
+  const min = config().secondLookLines;
+  const count = changedLines(base.head);
+  const look = min > 0 && count - base.lines >= min;
+  if (look) asks.push(secondLook(base.head));
+  if (!asks.length) return null;
+  const fresh = readJson(LOCAL_FILE(), {});
+  fresh.reviewBase[session] = { ...base, askedTests: key, lines: look ? count : base.lines };
+  writeJson(LOCAL_FILE(), fresh);
+  return asks.join('\n\n');
+}
+
 function hookStop(input) {
   const local = readJson(LOCAL_FILE(), {});
   const session = String(input.session_id || 'default');
@@ -814,6 +896,9 @@ function hookStop(input) {
     const mem = memCheck();
     if (mem.errors.length) return block(`Memory check failed:\n${mem.errors.join('\n')}`);
   }
+
+  const question = reviewQuestion(session);
+  if (question) return block(question);
 
   const s = deslopState();
   const remindedFor = local.deslopReminded || '';

@@ -81,9 +81,9 @@ test('glob and file extraction', () => {
 
 test('ranking prefers summary matches and path hits', () => {
   const cards = [
-    { id: 'A', status: 'active', summary: 'Sessions use opaque server-side tokens', tags: ['auth'], paths: ['src/auth/**'], body: '' },
-    { id: 'B', status: 'active', summary: 'Invoices are generated nightly', tags: ['billing'], paths: [], body: 'session mentioned once' },
-    { id: 'C', status: 'superseded', summary: 'Sessions use JWT tokens', tags: ['auth'], paths: [], body: '' },
+    { id: 'A', status: 'stable', summary: 'Sessions use opaque server-side tokens', tags: ['auth'], paths: ['src/auth/**'], body: '' },
+    { id: 'B', status: 'stable', summary: 'Invoices are generated nightly', tags: ['billing'], paths: [], body: 'session mentioned once' },
+    { id: 'C', status: 'deprecated', summary: 'Sessions use JWT tokens', tags: ['auth'], paths: [], body: '' },
   ];
   const hits = rank(cards, 'change how session tokens expire');
   assert.strictEqual(hits[0].card.id, 'A');
@@ -351,4 +351,47 @@ test('second look: work from before the session does not count, and it can be tu
   r.write('.agent-arche/config.json', JSON.stringify({ secondLookLines: 0 }));
   r.write('src/new.js', r.lines(90));
   assert.deepStrictEqual(r.stop('m'), {}, 'turned off');
+});
+
+test('memory cards are Open Knowledge Format concepts', () => {
+  const r = repo();
+  r.write('lib/a,b.ts', 'export {};\n');
+  r.run(['mem', 'add', 'decision', 'Sessions: "opaque" tokens #1', '--paths', 'src/auth/**', '--tags', 'auth,session']);
+  const card = () => fs.readFileSync(path.join(r.dir, 'memory/cards/DEC-001.md'), 'utf8');
+  assert.match(card(), /^type: Decision$/m);
+  assert.match(card(), /^description: "Sessions: \\"opaque\\" tokens #1"$/m);
+  assert.match(card(), /^tags: \["auth", "session"\]$/m);
+  assert.match(card(), /^x-paths: \["src\/auth\/\*\*"\]$/m);
+  assert.match(card(), /^generated: \{ by: "agent-arche\/[^"]+", at: "\d{4}-\d\d-\d\dT[\d:]+Z" \}$/m);
+  assert.match(card(), /^stale_after: "\d{4}-\d\d-\d\d"$/m);
+  assert.doesNotMatch(card(), /^verified:/m, 'writing a card is not checking it');
+  assert.match(r.run(['mem', 'query', 'opaque session tokens']).out, /DEC-001 {2}Sessions: "opaque" tokens #1/);
+  r.run(['mem', 'verify', 'DEC-001']);
+  assert.match(card(), /^verified: \{ by: "agent-arche\/[^"]+", at: "[^"]+Z" \}$/m);
+});
+
+test('memory reads cards other OKF tools write: folders, block lists, unknown fields, lifecycle', () => {
+  const r = repo();
+  r.write('memory/cards/billing/refund-window.md', '---\ntype: Policy\ntitle: Refund window\ndescription: Refunds close after thirty days\ntags:\n  - billing\n  - refunds\nowner: finance\n---\nbody\n');
+  r.write('memory/cards/old.md', '---\ntype: Decision\ndescription: Refunds close after ten days\nstatus: deprecated\nsuperseded_by: /cards/billing/refund-window.md\n---\n');
+  r.write('memory/cards/odd.md', '---\ntype: Decision\ndescription: Refunds close never\nstatus: rejected\n---\n');
+  r.write('memory/cards/bad-date.md', '---\ntype: Gotcha\ndescription: Refunds run nightly\nstale_after: soon\n---\n');
+  r.write('memory/cards/index.md', '# Cards\n');
+  const out = r.run(['mem', 'query', 'refunds billing close']).out;
+  assert.match(out, /refund-window {2}Refunds close after thirty/);
+  assert.doesNotMatch(out, /ten days|never/, 'only current knowledge is offered');
+  assert.match(out, /bad-date.*UNVERIFIED/, 'an unreadable date is never fresh');
+  assert.doesNotMatch(r.run(['mem', 'check']).out, /index\.md/);
+});
+
+test('memory migrate rewrites cards from before 1.6 and keeps their text', () => {
+  const r = repo();
+  r.write('memory/cards/DEC-001.md', '---\nid: DEC-001\nkind: decision\nstatus: superseded\nsummary: JWT: no\npaths: [src/auth/**]\ntags: [auth]\nverified_commit: abc1234\nreview_after: 2030-01-02\nsupersedes: []\nowner: me\n---\n\nThe reason.\n');
+  assert.match(r.run(['mem', 'check']).out, /mem migrate/);
+  assert.match(r.run(['mem', 'migrate']).out, /DEC-001/);
+  const text = fs.readFileSync(path.join(r.dir, 'memory/cards/DEC-001.md'), 'utf8');
+  for (const line of ['type: Decision', 'description: "JWT: no"', 'status: deprecated', 'stale_after: "2030-01-02"', 'x-paths: ["src/auth/**"]', 'x-verified-commit: "abc1234"', 'owner: "me"']) assert.ok(text.includes(`${line}\n`), line);
+  assert.doesNotMatch(text, /^(kind|summary|review_after|supersedes|id):/m);
+  assert.ok(text.endsWith('\n\nThe reason.\n'));
+  assert.match(r.run(['mem', 'migrate']).out, /Nothing to migrate/);
 });

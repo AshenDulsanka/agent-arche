@@ -18,7 +18,7 @@ const LIMITS = {
   manifestChars: 1200,
   summaryChars: 160,
   cardBodyLines: 40,
-  activeCards: 60,
+  activeCards: 300,
   reviewDays: 90,
   handoffDays: 7,
   promptHits: 3,
@@ -124,49 +124,77 @@ function branchChanged() {
 
 // ─── memory ──────────────────────────────────────────────────────────────────
 
+// Cards follow the Open Knowledge Format (OKF 0.3): one Markdown file per fact, YAML frontmatter,
+// `type` required. Our own fields start with `x-`, which OKF leaves to producers.
+
+function parseScalar(text) {
+  const v = text.trim();
+  if (/^".*"$/.test(v)) { try { return JSON.parse(v); } catch { return v.slice(1, -1); } }
+  return v.replace(/^'(.*)'$/, '$1');
+}
+
+function parseList(text) {
+  try { return JSON.parse(text); } catch { /* unquoted items */ }
+  return text.slice(1, -1).split(',').map(parseScalar).filter(Boolean);
+}
+
 function parseFrontmatter(text) {
   const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(text || '');
   if (!m) return null;
   const data = {};
+  let key = null;
   for (const line of m[1].split(/\r?\n/)) {
-    const kv = /^([A-Za-z_]+):\s*(.*)$/.exec(line);
-    if (!kv) continue;
-    let value = kv[2].trim();
-    if (/^\[.*\]$/.test(value)) {
-      value = value.slice(1, -1).split(',').map((s) => s.trim().replace(/^["']|["']$/g, '')).filter(Boolean);
-    } else value = value.replace(/^["']|["']$/g, '');
-    data[kv[1]] = value;
+    const kv = /^([A-Za-z_][\w-]*):\s*(.*)$/.exec(line);
+    const item = /^\s*-\s+(.+)$/.exec(line);
+    if (kv) {
+      key = kv[1];
+      const value = kv[2].trim();
+      data[key] = /^\[.*\]$/.test(value) ? parseList(value) : parseScalar(value);
+    } else if (item && key) data[key] = [...(Array.isArray(data[key]) ? data[key] : []), parseScalar(item[1])];
   }
   return { data, body: text.slice(m[0].length) };
 }
 
 function cardsDir() { return p('memory', 'cards'); }
 
-function loadCards() {
-  const dir = cardsDir();
+function cardFiles(dir = cardsDir()) {
   if (!fs.existsSync(dir)) return [];
-  return fs.readdirSync(dir).filter((f) => f.endsWith('.md')).map((file) => {
-    const text = read(path.join(dir, file));
-    const fm = parseFrontmatter(text) || { data: {}, body: text || '' };
-    const d = fm.data;
+  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+    if (e.name.startsWith('.')) return [];
+    if (e.isDirectory()) return cardFiles(path.join(dir, e.name));
+    return e.name.endsWith('.md') && !/^(index|log|readme)\.md$/i.test(e.name) ? [path.join(dir, e.name)] : [];
+  });
+}
+
+const OLD_FIELDS = ['kind', 'summary', 'review_after', 'verified_commit', 'last_verified_commit', 'paths'];
+const OLD_STATUS = { active: 'stable', superseded: 'deprecated' };
+
+function loadCards() {
+  return cardFiles().map((file) => {
+    const text = read(file);
+    const fm = parseFrontmatter(text);
+    const d = fm ? fm.data : {};
     const list = (v) => (Array.isArray(v) ? v : v ? [v] : []);
     return {
-      file: `memory/cards/${file}`,
-      id: d.id || file.replace(/\.md$/, ''),
-      kind: d.kind || 'note',
-      status: d.status || 'active',
-      summary: d.summary || '',
+      file: path.relative(ROOT, file).replace(/\\/g, '/'),
+      id: d.id || path.basename(file, '.md'),
+      type: d.type || d.kind || '',
+      status: OLD_STATUS[d.status] || d.status || 'stable',
+      summary: d.description || d.summary || d.title || '',
       tags: list(d.tags),
-      paths: list(d.paths),
-      verified: d.verified_commit || d.last_verified_commit || '',
-      reviewAfter: d.review_after || '',
-      supersedes: list(d.supersedes),
-      body: fm.body,
+      paths: list(d['x-paths'] || d.paths),
+      verified: d['x-verified-commit'] || d.verified_commit || d.last_verified_commit || '',
+      reviewAfter: d.stale_after || d.review_after || '',
+      body: fm ? fm.body : text || '',
       raw: text,
-      hasFrontmatter: Boolean(parseFrontmatter(text)),
+      hasFrontmatter: Boolean(fm),
+      old: !d.type && OLD_FIELDS.some((k) => k in d),
     };
   });
 }
+
+// Deprecated cards and cards with a status we do not know are kept but not offered.
+function isCurrent(card) { return card.status === 'stable' || card.status === 'draft'; }
 
 const STOP = new Set('a an and are as at be by do does for from has have how i in is it its of on or our should so that the this to use was we what when where which why will with you your can into not only then them they there these those than but if about after before also any all more most just like make need want get let me my please add fix update change'.split(' '));
 
@@ -198,7 +226,7 @@ function pathMatches(globs, files) {
 // BM25 over summary (x3), tags and paths (x2) and body (x1); path globs that match files
 // named in the query add a fixed boost.
 function rank(cards, query, files = []) {
-  const active = cards.filter((c) => c.status !== 'superseded');
+  const active = cards.filter(isCurrent);
   const q = [...new Set(tokens(query))];
   if (!active.length || (!q.length && !files.length)) return [];
   const docs = active.map((c) => {
@@ -241,7 +269,7 @@ function daysSince(dateText) {
 function isExpired(card) {
   if (!card.reviewAfter) return false;
   const t = Date.parse(card.reviewAfter);
-  return !Number.isNaN(t) && t < Date.now();
+  return Number.isNaN(t) || t <= Date.now();
 }
 
 function label(card) {
@@ -272,29 +300,34 @@ function isoDate(daysAhead = 0) {
   return new Date(Date.now() + daysAhead * 86400000).toISOString().slice(0, 10);
 }
 
+function yamlList(items) { return `[${items.map((x) => JSON.stringify(x)).join(', ')}]`; }
+
+function actorEvent() {
+  return `{ by: "agent-arche/${PLATFORM}", at: "${new Date().toISOString().replace(/\.\d+Z$/, 'Z')}" }`;
+}
+
 function memAdd(kind, summary, opts) {
   const kinds = ['decision', 'constraint', 'pattern', 'gotcha'];
   if (!kinds.includes(kind)) return fail(`kind must be one of: ${kinds.join(', ')}`);
   if (!summary) return fail('summary is required');
   if (summary.length > LIMITS.summaryChars) return fail(`summary is ${summary.length} chars; keep it under ${LIMITS.summaryChars}`);
   const cards = loadCards();
-  const active = cards.filter((c) => c.status !== 'superseded');
-  if (active.length >= LIMITS.activeCards) return fail(`already ${active.length} active cards (limit ${LIMITS.activeCards}); supersede or delete one first`);
+  const active = cards.filter(isCurrent);
+  if (active.length >= LIMITS.activeCards) return fail(`already ${active.length} active cards (limit ${LIMITS.activeCards}); retire or delete one first`);
   const dup = rank(active, summary).find((r) => r.matched >= Math.max(2, Math.ceil(tokens(summary).length * 0.6)));
   if (dup && !opts.force) return fail(`looks like ${dup.card.id} ("${dup.card.summary}"). Update that card instead, or pass --force`);
   const id = nextId(cards, kind);
-  const list = (v) => `[${(v ? v.split(',') : []).map((s) => s.trim()).filter(Boolean).join(', ')}]`;
+  const list = (v) => yamlList((v ? v.split(',') : []).map((x) => x.trim()).filter(Boolean));
   const text = [
     '---',
-    `id: ${id}`,
-    `kind: ${kind}`,
-    'status: active',
-    `summary: ${summary.replace(/\n/g, ' ')}`,
-    `paths: ${list(opts.paths)}`,
+    `type: ${kind[0].toUpperCase()}${kind.slice(1)}`,
+    `description: ${JSON.stringify(summary.replace(/\n/g, ' '))}`,
     `tags: ${list(opts.tags)}`,
-    `verified_commit: ${git(['rev-parse', '--short', 'HEAD']) || ''}`,
-    `review_after: ${isoDate(LIMITS.reviewDays)}`,
-    'supersedes: []',
+    'status: stable',
+    `generated: ${actorEvent()}`,
+    `stale_after: "${isoDate(LIMITS.reviewDays)}"`,
+    `x-paths: ${list(opts.paths)}`,
+    `x-verified-commit: "${git(['rev-parse', '--short', 'HEAD']) || ''}"`,
     '---',
     '',
     'Why it matters and the evidence (file:line, PR, incident). Keep under 40 lines.',
@@ -308,16 +341,17 @@ function memAdd(kind, summary, opts) {
 
 function setFrontmatterField(text, key, value) {
   const re = new RegExp(`^${key}:.*$`, 'm');
-  return re.test(text) ? text.replace(re, `${key}: ${value}`) : text.replace(/^---\r?\n/, `---\n${key}: ${value}\n`);
+  return re.test(text) ? text.replace(re, () => `${key}: ${value}`) : text.replace(/\r?\n---(\r?\n|$)/, (end) => `\n${key}: ${value}${end}`);
 }
 
 function memVerify(id) {
   const card = loadCards().find((c) => c.id === id);
   if (!card) return fail(`no card ${id}`);
-  let text = card.raw.replace(/^last_verified_commit:.*$/m, '');
-  text = setFrontmatterField(text, 'verified_commit', git(['rev-parse', '--short', 'HEAD']) || '');
-  text = setFrontmatterField(text, 'review_after', isoDate(LIMITS.reviewDays));
-  fs.writeFileSync(p(card.file), text.replace(/\n{3,}/g, '\n\n'));
+  if (card.old) return fail(`${card.file} uses the old card format; run mem migrate first`);
+  let text = setFrontmatterField(card.raw, 'x-verified-commit', `"${git(['rev-parse', '--short', 'HEAD']) || ''}"`);
+  text = setFrontmatterField(text, 'stale_after', `"${isoDate(LIMITS.reviewDays)}"`);
+  text = setFrontmatterField(text, 'verified', actorEvent());
+  fs.writeFileSync(p(card.file), text);
   const local = readJson(LOCAL_FILE(), {});
   local.suspectCards = (local.suspectCards || []).filter((x) => x !== id);
   writeJson(LOCAL_FILE(), local);
@@ -341,13 +375,18 @@ function memCheck() {
   const suspect = [];
   for (const c of cards) {
     if (!c.hasFrontmatter) { errors.push(`${c.file}: missing frontmatter`); continue; }
+    if (c.old) warnings.push(`${c.file}: old card format; run mem migrate`);
+    else if (!c.type) errors.push(`${c.file}: type is required`);
     if (ids.has(c.id)) errors.push(`${c.file}: duplicate id ${c.id} (also ${ids.get(c.id)})`);
     ids.set(c.id, c.file);
-    if (!c.summary) errors.push(`${c.file}: summary is required`);
-    if (c.summary.length > LIMITS.summaryChars) errors.push(`${c.file}: summary over ${LIMITS.summaryChars} chars`);
+    if (!c.summary) errors.push(`${c.file}: description is required`);
+    if (c.summary.length > LIMITS.summaryChars) errors.push(`${c.file}: description over ${LIMITS.summaryChars} chars`);
     const bodyLines = c.body.split(/\r?\n/).filter((l) => l.trim()).length;
     if (bodyLines > LIMITS.cardBodyLines) errors.push(`${c.file}: body has ${bodyLines} lines (limit ${LIMITS.cardBodyLines})`);
-    if (c.status === 'superseded') continue;
+    if (!isCurrent(c)) {
+      if (c.status !== 'deprecated') warnings.push(`${c.file}: unknown status "${c.status}" (draft, stable or deprecated); the card is not offered`);
+      continue;
+    }
     if (c.paths.length && files.length && !pathMatches(c.paths, files)) errors.push(`${c.file}: paths ${c.paths.join(', ')} match no tracked file`);
     if (isExpired(c)) warnings.push(`${c.file}: review due since ${c.reviewAfter}; re-check it, then run mem verify ${c.id}`);
     if (c.verified && c.paths.length) {
@@ -358,7 +397,7 @@ function memCheck() {
       }
     }
   }
-  const active = cards.filter((c) => c.status !== 'superseded');
+  const active = cards.filter(isCurrent);
   if (active.length > LIMITS.activeCards) errors.push(`${active.length} active cards (limit ${LIMITS.activeCards})`);
   if (fs.existsSync(p('.agent-arche')) || fs.existsSync(p('memory'))) {
     const local = readJson(LOCAL_FILE(), {});
@@ -369,23 +408,48 @@ function memCheck() {
   return { errors, warnings };
 }
 
-// Moves cards from the pre-1.5 vault folders into memory/cards/.
+// Rewrites a card from before 1.6 as an OKF concept. Fields we do not know are kept.
+function toOkf(card) {
+  const { data, body } = parseFrontmatter(card.raw);
+  const type = String(data.kind || 'note');
+  const known = new Set([...OLD_FIELDS, 'id', 'status', 'tags', 'supersedes']);
+  const rest = Object.entries(data).filter(([k, v]) => !known.has(k) && v !== '');
+  return [
+    '---',
+    `type: ${type[0].toUpperCase()}${type.slice(1)}`,
+    `description: ${JSON.stringify(card.summary)}`,
+    `tags: ${yamlList(card.tags)}`,
+    `status: ${card.status}`,
+    ...(card.reviewAfter ? [`stale_after: "${card.reviewAfter}"`] : []),
+    `x-paths: ${yamlList(card.paths)}`,
+    ...(card.verified ? [`x-verified-commit: "${card.verified}"`] : []),
+    ...rest.map(([k, v]) => `${k}: ${Array.isArray(v) ? yamlList(v) : JSON.stringify(v)}`),
+    '---',
+  ].join('\n') + `\n${body}`;
+}
+
+// Moves cards out of the pre-1.5 vault folders and rewrites old cards as OKF.
 function memMigrate() {
-  const moved = [];
+  const done = [];
   for (const dir of ['decisions', 'patterns', 'learnings', 'features']) {
     const from = p('memory', dir);
     if (!fs.existsSync(from)) continue;
     for (const file of fs.readdirSync(from).filter((f) => f.endsWith('.md') && !/^(readme|index)\.md$/i.test(f))) {
-      const text = read(path.join(from, file));
-      if (!parseFrontmatter(text)) continue;
-      fs.mkdirSync(cardsDir(), { recursive: true });
       const target = path.join(cardsDir(), file);
-      if (fs.existsSync(target)) continue;
+      if (!parseFrontmatter(read(path.join(from, file))) || fs.existsSync(target)) continue;
+      fs.mkdirSync(cardsDir(), { recursive: true });
       fs.renameSync(path.join(from, file), target);
-      moved.push(`memory/${dir}/${file}`);
+      done.push(`memory/${dir}/${file} moved to memory/cards/`);
     }
   }
-  return moved.length ? `Moved ${moved.length} cards into memory/cards/:\n${moved.join('\n')}` : 'Nothing to migrate.';
+  for (const card of loadCards().filter((c) => c.old)) {
+    const renamed = card.id === path.basename(card.file, '.md') || !/^[\w.-]+$/.test(card.id) ? card.file : path.posix.join(path.posix.dirname(card.file), `${card.id}.md`);
+    if (renamed !== card.file && fs.existsSync(p(renamed))) { done.push(`${card.file} skipped: ${renamed} exists`); continue; }
+    fs.writeFileSync(p(card.file), toOkf(card));
+    if (renamed !== card.file) fs.renameSync(p(card.file), p(renamed));
+    done.push(`${renamed} rewritten as OKF`);
+  }
+  return done.length ? done.join('\n') : 'Nothing to migrate.';
 }
 
 // ─── checks ──────────────────────────────────────────────────────────────────

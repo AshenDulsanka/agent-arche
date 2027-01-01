@@ -109,16 +109,17 @@ Checks are detected from your Makefile (`ci-fast`, else `lint` + `typecheck`; `c
 ```mermaid
 flowchart LR
     MF[memory/manifest.md<br/>≤1200 chars] -->|every session| SS[SessionStart]
-    CARDS[memory/cards/*.md<br/>≤60 active] -->|BM25 + path match| UP[UserPromptSubmit<br/>≤3 one-line hits]
+    CARDS[memory/cards/*.md<br/>OKF, ≤300 current] -->|BM25 + path match| UP[UserPromptSubmit<br/>≤3 one-line hits]
     CARDS -->|on demand| Q[mem query / show]
     GIT[(git history)] -->|code under paths changed| X[card shown as UNVERIFIED]
-    T[review_after date] -->|after 90 days| X
+    T[stale_after date] -->|after 90 days| X
 ```
 
+- Cards follow the [Open Knowledge Format](https://github.com/open-knowledge-format/open-knowledge-format) (OKF 0.3), an open standard, so other tools can read and write them. `mem migrate` converts older cards.
 - Plain markdown in git, reviewed like code. No vector database, no service, no network.
 - Session start loads only the manifest. Cards arrive one line at a time, only when a prompt clearly matches them.
 - Cards expire after 90 days or when the code they describe changes; expired cards show as UNVERIFIED until someone re-checks them.
-- The write gate is enforced, not suggested: size limits, at most 60 active cards, duplicate detection.
+- The write gate is enforced, not suggested: size limits, at most 300 current cards, duplicate detection.
 - Claude's per-user auto memory is off for the project, so both agents read the same reviewed memory.
 
 Details: [docs/MEMORY.md](docs/MEMORY.md).

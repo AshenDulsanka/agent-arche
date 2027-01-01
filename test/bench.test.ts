@@ -1,0 +1,137 @@
+import test from "node:test";
+import assert from "node:assert";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { findCandidates, formatReport, type Result } from "../bin/lib/bench.js";
+
+const CLI = path.join(import.meta.dirname, "..", "bin", "cli.ts");
+const TSX = path.join(import.meta.dirname, "..", "node_modules", "tsx", "dist", "cli.mjs");
+
+const FAKE_CLAUDE = `#!/usr/bin/env node
+const fs = require('node:fs');
+const request = fs.readFileSync(0, 'utf8');
+const seen = { request, args: process.argv.slice(2), history: require('node:child_process').execSync('git log --oneline').toString().trim().split('\\n').length, hidden: fs.existsSync('test/sum.test.cjs'), secrets: Object.keys(process.env).filter((k) => k.startsWith('ORCA_')) };
+fs.writeFileSync('seen.json', JSON.stringify(seen));
+if (fs.existsSync('.claude/arche/arche.cjs')) fs.writeFileSync('src/sum.cjs', 'module.exports = (a, b) => a + b;');
+console.log(JSON.stringify({ total_cost_usd: 0.5, is_error: false }));
+`;
+
+function project() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "bench-"));
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), "bench-bin-"));
+  fs.writeFileSync(path.join(bin, "claude"), FAKE_CLAUDE, { mode: 0o755 });
+  const write = (file: string, text: string) => {
+    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    fs.writeFileSync(path.join(root, file), text);
+  };
+  const git = (...args: string[]) => {
+    const run = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd: root, encoding: "utf8" });
+    assert.strictEqual(run.status, 0, run.stderr);
+    return run.stdout.trim();
+  };
+  const commit = (message: string) => {
+    git("add", "--all");
+    git("commit", "--quiet", "-m", message);
+    return git("rev-parse", "--short=10", "HEAD");
+  };
+  const bench = (...args: string[]) => {
+    const run = spawnSync(process.execPath, [TSX, CLI, "bench", ...args], {
+      cwd: root, encoding: "utf8", env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, ORCA_TASK: "parent", NODE_TEST_CONTEXT: undefined },
+    });
+    return { status: run.status, output: run.stdout + run.stderr };
+  };
+  git("init", "--quiet", "--initial-branch=main");
+  return { root, write, commit, bench };
+}
+
+function withFeature() {
+  const repo = project();
+  repo.write("src/sum.cjs", "module.exports = () => 0;");
+  repo.write(".claude/skills/own/SKILL.md", "own");
+  repo.commit("start");
+  repo.write("src/sum.cjs", "module.exports = (a, b) => a + b;");
+  repo.write("test/fixtures/two.json", "2");
+  repo.write("test/sum.test.cjs", "require('node:test')('sum', () => require('node:assert').strictEqual(require('../src/sum.cjs')(1, 1), require('./fixtures/two.json')));");
+  const feature = repo.commit("feat: add numbers");
+  repo.write(".agent-arche/bench/config.json", JSON.stringify({ test: "node --test {file}", check: "node --check src/sum.cjs" }));
+  return { ...repo, feature, request: path.join(repo.root, ".agent-arche", "bench", `${feature}.md`) };
+}
+
+test("find lists commits with both enough source and tests", () => {
+  const repo = project();
+  const long = "x\n".repeat(60);
+  repo.write("README.md", "start");
+  repo.commit("start");
+  repo.write("a.ts", long);
+  repo.write("b.ts", long);
+  repo.commit("feat: no tests");
+  repo.write("c.ts", long);
+  repo.write("d.ts", long);
+  repo.write("c.test.ts", "x");
+  repo.commit("feat: with\ttests");
+  const found = findCandidates(repo.root);
+  assert.deepStrictEqual(found.map(({ subject, files, lines, tests }) => ({ subject, files, lines, tests })), [
+    { subject: "feat: with\ttests", files: 2, lines: 120, tests: ["c.test.ts"] },
+  ]);
+});
+
+test("add refuses a commit whose tests already passed before it", () => {
+  const repo = withFeature();
+  repo.write("test/sum.test.cjs", `${fs.readFileSync(path.join(repo.root, "test/sum.test.cjs"), "utf8")}\n`);
+  repo.commit("test: format");
+  const added = repo.bench("add", "HEAD");
+  assert.strictEqual(added.status, 1);
+  assert.match(added.output, /already pass/);
+});
+
+test("run compares both versions on hidden tests and never leaks the answer", () => {
+  const repo = withFeature();
+  const added = repo.bench("add", repo.feature);
+  assert.strictEqual(added.status, 0, added.output);
+  const unwritten = repo.bench("run");
+  assert.strictEqual(unwritten.status, 1);
+  assert.match(unwritten.output, /Write the request first/);
+  fs.writeFileSync(repo.request, "Add two numbers.");
+
+  const run = repo.bench("run", "--tries=1", "--parallel=2");
+  assert.strictEqual(run.status, 0, run.output);
+  assert.match(run.output, /Plain Claude\s+0\/1\s+1\/1\s+\$0\.50/);
+  assert.match(run.output, /agent-arche\s+1\/1\s+1\/1\s+\$0\.50/);
+  assert.match(run.output, /better on 1 tasks/);
+
+  const results = fs.readFileSync(path.join(repo.root, ".agent-arche/bench/results.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as Result);
+  for (const { folder, arm } of results) {
+    const seen = JSON.parse(fs.readFileSync(path.join(folder, "seen.json"), "utf8"));
+    assert.strictEqual(seen.request, "Add two numbers.");
+    assert.strictEqual(seen.history, 1, "only the start commit");
+    assert.strictEqual(seen.hidden, false);
+    assert.deepStrictEqual(seen.secrets, []);
+    assert.ok(!fs.existsSync(path.join(folder, ".claude/skills/own")), `${arm} starts without the repo's own harness`);
+  }
+
+  assert.doesNotMatch(repo.bench("run", "--tries=1").output, /: solved/, "finished sessions are not repeated");
+});
+
+test("run leaves out a session that could not start, and a later run tries it again", () => {
+  const repo = withFeature();
+  repo.bench("add", repo.feature);
+  fs.writeFileSync(repo.request, "Add two numbers.");
+  repo.write(".agent-arche/bench/config.json", JSON.stringify({ test: "node --test {file}", check: "", setup: "exit 3" }));
+  const broken = repo.bench("run", "--tries=1");
+  assert.strictEqual(broken.status, 1);
+  assert.match(broken.output, /not counted/);
+  repo.write(".agent-arche/bench/config.json", JSON.stringify({ test: "node --test {file}", check: "" }));
+  assert.match(repo.bench("run", "--tries=1").output, /agent-arche\s+1\/1\s+-/);
+});
+
+test("report warns while too few tasks differ", () => {
+  const result = (task: string, arm: "plain" | "arche", solved: boolean): Result => ({
+    task, arm, attempt: 1, version: "1", solved, failedTests: [], checkPassed: null, usd: 1, minutes: 2, sessionError: null, folder: "",
+  });
+  const six = Array.from({ length: 6 }, (_, i) => [result(`t${i}`, "plain", false), result(`t${i}`, "arche", true)]).flat();
+  assert.match(formatReport(six.slice(0, 4)), /still be chance/);
+  assert.doesNotMatch(formatReport(six), /still be chance/);
+  assert.match(formatReport([result("bad", "plain", true), result("bad", "arche", false)]), /Look at: bad/);
+});

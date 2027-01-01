@@ -150,6 +150,24 @@ What the harness does:
 - **Less rework:** the Stop and push gates catch failures before a reviewer does.
 - **Done means done:** before a session may finish, edits to existing tests have to be justified, and a fresh agent compares a larger change with the request and looks for bugs. This costs more per task. Set `"secondLookLines": 0` in `.agent-arche/config.json` to turn the second look off.
 
+## Test it on your own code
+
+`agent-arche bench` turns commits from your repo into tasks, then lets plain Claude and Claude with agent-arche build each one. The tests from the real commit decide whether the work is right, and neither version ever sees them.
+
+```bash
+npx agent-arche bench find             # commits with enough code and tests
+npx agent-arche bench add <commit>     # checks the commit, creates a request file
+npx agent-arche bench run --tries=2    # both versions, same model and tools
+npx agent-arche bench report
+```
+
+- The first command that needs it creates `.agent-arche/bench/config.json`. Set `setup` (install dependencies), `test` (`{file}` is one test file) and `check` (lint and types) for your project. `allow` lists the shell programs a session may use.
+- `add` keeps a commit only if its tests fail on the code before it and pass on the code after it.
+- You write the request. Name every export, route and message the tests rely on; otherwise a good solution fails for using another name.
+- Each session gets a copy of the code without your git history, so the real solution is not in reach. It ignores your personal Claude settings.
+- Every session uses your Claude plan or API credit, at most `maxUsd` each. Finished sessions are kept, so an interrupted run continues where it stopped.
+- Hidden tests miss bugs they do not cover. Read the finished work too; the report says when there are too few tasks to conclude anything.
+
 ## Repository layout
 
 ```text
@@ -159,9 +177,9 @@ codex/             generated Codex skills + config.toml, hooks.json, agents/
 runtime/arche.cjs  the runtime both platforms install
 memory/            memory template (manifest + cards)
 project/           .agent-arche/ template (config, gitignore)
-bin/               installer CLI
+bin/               installer CLI and the bench command
 scripts/           build-skills.mjs (generates claude/skills and codex/skills)
-test/              runtime and installer tests
+test/              runtime, installer and bench tests
 docs/              architecture, memory, harness contract
 ```
 

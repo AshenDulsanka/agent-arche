@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { runApp } from "./App.js";
+import { benchCommand } from "./lib/bench.js";
 import { readPackageJson } from "./lib/utils.js";
 import type { InstallScope, Platform, ProjectStage, ProjectType } from "./lib/constants.js";
 
@@ -11,6 +12,7 @@ agent-arche - Lean skills, hooks, memory and cheap subagents for Claude Code and
 Usage
   npx agent-arche [install] [options]
   npx agent-arche update [options]
+  npx agent-arche bench    Compare plain Claude with agent-arche on your own git history
 
 Options
   --platform=<agent>      claude or codex
@@ -105,6 +107,16 @@ if (args.includes("--version") || args.includes("-v")) {
   console.log(readPackageJson().version);
 } else if (args.includes("--help") || args.includes("-h") || command === "help") {
   showHelp();
+} else if (command === "bench") {
+  benchCommand(args.slice(args.indexOf("bench") + 1)).then(
+    (code) => {
+      process.exitCode = code;
+    },
+    (error: unknown) => {
+      console.error(error instanceof Error ? error.message : String(error));
+      process.exitCode = 1;
+    },
+  );
 } else if (unknownFlag) {
   console.error(`Unknown option: ${unknownFlag}`);
   console.error("Run npx agent-arche --help for usage.");

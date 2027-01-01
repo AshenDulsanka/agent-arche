@@ -905,16 +905,17 @@ function reviewQuestion(session) {
       'These checks were in existing tests before your change and are gone or different now:',
       ...dropped.slice(0, 12).map((d) => `- ${d}`),
       ...(dropped.length > 12 ? [`- … ${dropped.length - 12} more`] : []),
-      'An existing test states behaviour someone relies on. Where the request itself changes that behaviour, keep your edit and tell the user. Everywhere else, put the old check back unchanged and fix the code until it passes.',
+      `An existing test states behaviour someone relies on, and its setup counts too: a stub or argument it now needs means the code depends on something it did not before. For each file, run the old version (for example \`git show ${base.head}:${dropped[0].replace(/:\d+ .*$/, '')}\`) against your code and read why it fails. Keep your edit only where the user's request names that change, and tell the user. Everywhere else, put the old lines back unchanged and fix the code until they pass.`,
     ].join('\n'));
   }
   const min = config().secondLookLines;
   const count = changedLines(base.head);
-  const look = min > 0 && count - base.lines >= min;
+  // Fixes to what a look found are small next to the change; only new work of some size gets another.
+  const look = min > 0 && count - base.lines >= Math.max(min, (base.looked || 0) / 2);
   if (look) asks.push(secondLook(base.head));
   if (!asks.length) return null;
   const fresh = readJson(LOCAL_FILE(), {});
-  fresh.reviewBase[session] = { ...base, askedTests: key, lines: look ? count : base.lines };
+  fresh.reviewBase[session] = { ...base, askedTests: key, ...(look && { lines: count, looked: count }) };
   writeJson(LOCAL_FILE(), fresh);
   return asks.join('\n\n');
 }

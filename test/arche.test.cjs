@@ -310,6 +310,7 @@ test('test guard: a changed existing check is questioned once, additions and mov
   assert.strictEqual(asked.decision, 'block');
   assert.match(asked.reason, /test\/price\.test\.cjs:3.*price\(2\), 20/);
   assert.doesNotMatch(asked.reason, /price\(1\)/);
+  assert.match(asked.reason, /git show [0-9a-f]+:test\/price\.test\.cjs/, 'says how to get the old test back');
   assert.deepStrictEqual(r.stop('g'), {}, 'asks once about the same change');
 });
 
@@ -340,6 +341,8 @@ test('second look: asked once per sizeable change, again only after another one'
   assert.deepStrictEqual(r.stop('l'), {}, 'fixing its findings does not start another');
   r.write('src/more.js', r.lines(60));
   assert.strictEqual(r.stop('l').decision, 'block', 'a further sizeable change is looked at again');
+  r.write('src/new.js', r.lines(120));
+  assert.deepStrictEqual(r.stop('l'), {}, 'fixes to a big change are small next to it, even above the minimum');
 });
 
 test('second look: work from before the session does not count, and it can be turned off', () => {

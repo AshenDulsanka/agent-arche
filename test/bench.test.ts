@@ -187,6 +187,9 @@ test("files are never written through a link that leaves the working copy", () =
   const replacedRoot = `${inside}-root`;
   fs.symlinkSync(outside, replacedRoot, "junction");
   assert.throws(() => writeInside(replacedRoot, "keep.txt", "changed"), /link/);
+  fs.mkdirSync(path.join(outside, "copy"));
+  assert.throws(() => writeInside(path.join(replacedRoot, "copy"), "new.txt", "changed"), /link/);
+  assert.ok(!fs.existsSync(path.join(outside, "copy", "new.txt")));
   assert.strictEqual(fs.readFileSync(path.join(outside, "keep.txt"), "utf8"), "mine");
 });
 
@@ -203,5 +206,13 @@ test("instruction files that link out of the copy are dropped, links inside it a
   fs.symlinkSync("AGENTS.md", path.join(folder, "CLAUDE.md"));
   removeManagedBlock(folder);
   assert.strictEqual(fs.readFileSync(path.join(folder, "CLAUDE.md"), "utf8").trim(), "own rules");
+  assert.ok(fs.lstatSync(path.join(folder, "CLAUDE.md")).isSymbolicLink());
+
+  fs.mkdirSync(path.join(folder, "docs"));
+  fs.writeFileSync(path.join(folder, "docs", "agents.md"), `shared rules\n${block}`);
+  fs.rmSync(path.join(folder, "CLAUDE.md"));
+  fs.symlinkSync(path.join("docs", "agents.md"), path.join(folder, "CLAUDE.md"));
+  removeManagedBlock(folder);
+  assert.strictEqual(fs.readFileSync(path.join(folder, "CLAUDE.md"), "utf8").trim(), "shared rules");
   assert.ok(fs.lstatSync(path.join(folder, "CLAUDE.md")).isSymbolicLink());
 });

@@ -132,9 +132,8 @@ function exportTree(cwd: string, ref: string, dest: string): void {
 export function writeInside(root: string, file: string, content: string | Buffer): void {
   const parts = path.normalize(file).split(path.sep);
   const isLink = (target: string) => fs.lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink() ?? false;
-  for (let depth = 0; depth < parts.length; depth += 1) {
-    if (isLink(path.join(root, ...parts.slice(0, depth)))) throw new Error(`${file} goes through a link, so it was not written.`);
-  }
+  const folders = [path.dirname(root), ...parts.map((_, depth) => path.join(root, ...parts.slice(0, depth)))];
+  if (folders.some(isLink)) throw new Error(`${file} goes through a link, so it was not written.`);
   const target = path.join(root, file);
   fs.mkdirSync(path.dirname(target), { recursive: true });
   fs.rmSync(target, { force: true });
@@ -175,7 +174,7 @@ function readConfig(cwd: string): Config {
 }
 
 function newFolder(name: string): string {
-  const own = fs.mkdtempSync(path.join(os.tmpdir(), "agent-arche-bench-"));
+  const own = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "agent-arche-bench-"));
   return path.join(own, `${name}-${own.slice(-6).toLowerCase()}`);
 }
 
@@ -220,13 +219,13 @@ function removeHarness(folder: string): void {
 }
 
 export function removeManagedBlock(folder: string): void {
-  const inside = fs.realpathSync(folder) + path.sep;
+  const root = fs.realpathSync(folder);
   for (const name of ["AGENTS.md", "CLAUDE.md"]) {
     const file = path.join(folder, name);
-    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
-    if (stat?.isSymbolicLink()) {
-      if (!fs.existsSync(file) || !fs.realpathSync(file).startsWith(inside)) fs.unlinkSync(file);
-    } else if (stat) writeInside(folder, name, fs.readFileSync(file, "utf8").replace(MANAGED_BLOCK, "\n"));
+    if (!fs.lstatSync(file, { throwIfNoEntry: false })) continue;
+    const real = fs.existsSync(file) ? fs.realpathSync(file) : "";
+    if (!real.startsWith(root + path.sep)) fs.unlinkSync(file);
+    else writeInside(root, path.relative(root, real), fs.readFileSync(real, "utf8").replace(MANAGED_BLOCK, "\n"));
   }
 }
 

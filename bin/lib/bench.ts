@@ -1,4 +1,5 @@
-import { spawn, spawnSync } from "child_process";
+import spawnCommand from "cross-spawn";
+import { spawn, spawnSync, type ChildProcess } from "child_process";
 import fs from "fs";
 import os from "os";
 import path from "path";
@@ -10,7 +11,7 @@ export type Arm = (typeof ARMS)[number];
 interface Config {
   setup?: string;
   check?: string;
-  test: string;
+  test: string[];
   allow: string[];
   model?: string;
   effort?: string;
@@ -50,7 +51,7 @@ const TODO = "TODO";
 const DEFAULT_CONFIG: Config = {
   setup: "",
   check: "make ci-fast",
-  test: "make test FILE={file}",
+  test: ["make", "test", "FILE={file}"],
   allow: ["make", "node", "git", "ls", "cat", "cd", "grep", "rg", "find", "head", "tail", "sed", "wc", "diff", "echo", "mkdir", "cp", "mv", "rm"],
   maxUsd: 10,
 };
@@ -66,17 +67,26 @@ function git(cwd: string, args: string[], env: NodeJS.ProcessEnv = process.env):
   return run.stdout;
 }
 
-function shell(command: string, cwd: string, input = "", env: NodeJS.ProcessEnv = process.env): Promise<{ ok: boolean; stdout: string; stderr: string }> {
+interface Output {
+  ok: boolean;
+  stdout: string;
+  stderr: string;
+}
+
+const shell = (command: string, cwd: string) => outputOf(spawn(command, { cwd, shell: true }));
+
+const program = ([name, ...args]: string[], cwd: string, input = "", env: NodeJS.ProcessEnv = process.env) => outputOf(spawnCommand(name, args, { cwd, env }), input);
+
+function outputOf(child: ChildProcess, input = ""): Promise<Output> {
   return new Promise((resolve) => {
-    const child = spawn(command, { cwd, env, shell: true });
     let stdout = "";
     let stderr = "";
-    child.stdout.setEncoding("utf8").on("data", (text: string) => { stdout += text; });
-    child.stderr.setEncoding("utf8").on("data", (text: string) => { stderr += text; });
-    child.stdin.on("error", () => undefined);
+    child.stdout?.setEncoding("utf8").on("data", (text: string) => { stdout += text; });
+    child.stderr?.setEncoding("utf8").on("data", (text: string) => { stderr += text; });
+    child.stdin?.on("error", () => undefined);
     child.on("error", (error) => resolve({ ok: false, stdout, stderr: error.message }));
     child.on("close", (code) => resolve({ ok: code === 0, stdout, stderr }));
-    child.stdin.end(input);
+    child.stdin?.end(input);
   });
 }
 
@@ -109,7 +119,7 @@ function hiddenFiles(cwd: string, commit: string): { tests: string[]; support: s
 
 function exportTree(cwd: string, ref: string, dest: string): void {
   fs.mkdirSync(dest, { recursive: true });
-  const index = path.join(os.tmpdir(), `arche-bench-index-${process.pid}-${path.basename(dest)}`);
+  const index = `${dest}.index`;
   const env = { ...process.env, GIT_INDEX_FILE: index };
   try {
     git(cwd, ["read-tree", ref], env);
@@ -119,20 +129,30 @@ function exportTree(cwd: string, ref: string, dest: string): void {
   }
 }
 
+export function writeInside(root: string, file: string, content: string | Buffer): void {
+  const parts = path.normalize(file).split(path.sep);
+  const isLink = (target: string) => fs.lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink() ?? false;
+  for (let depth = 1; depth < parts.length; depth += 1) {
+    if (isLink(path.join(root, ...parts.slice(0, depth)))) throw new Error(`${file} goes through a link, so it was not written.`);
+  }
+  const target = path.join(root, file);
+  if (isLink(target)) fs.unlinkSync(target);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.writeFileSync(target, content);
+}
+
 function addHiddenFiles(cwd: string, commit: string, files: string[], dest: string): void {
   for (const file of files) {
-    const target = path.join(dest, file);
     const show = spawnSync("git", ["show", `${commit}:${file}`], { cwd, maxBuffer: 256 * 1024 * 1024 });
     if (show.status !== 0) throw new Error(`Cannot read ${file} at ${commit}.`);
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.writeFileSync(target, show.stdout);
+    writeInside(dest, file, show.stdout);
   }
 }
 
 async function failingTests(config: Config, tests: string[], dest: string): Promise<string[]> {
   const failed: string[] = [];
   for (const file of tests) {
-    if (!(await shell(config.test.replaceAll("{file}", file), dest)).ok) failed.push(file);
+    if (!(await program(config.test.map((part) => part.replaceAll("{file}", file)), dest)).ok) failed.push(file);
   }
   return failed;
 }
@@ -154,15 +174,12 @@ function readConfig(cwd: string): Config {
   return { ...DEFAULT_CONFIG, ...(JSON.parse(fs.readFileSync(file, "utf8")) as Partial<Config>) };
 }
 
-function workFolder(cwd: string, name: string): string {
-  return path.join(os.tmpdir(), "agent-arche-bench", path.basename(cwd), name);
+function newFolder(name: string): string {
+  const own = fs.mkdtempSync(path.join(os.tmpdir(), "agent-arche-bench-"));
+  return path.join(own, `${name}-${own.slice(-6).toLowerCase()}`);
 }
 
-function emptyFolder(cwd: string, name: string): string {
-  const folder = workFolder(cwd, name);
-  fs.rmSync(folder, { recursive: true, force: true });
-  return folder;
-}
+const removeFolder = (folder: string) => fs.rmSync(path.dirname(folder), { recursive: true, force: true });
 
 export async function addTask(cwd: string, ref: string): Promise<string> {
   const config = readConfig(cwd);
@@ -170,12 +187,16 @@ export async function addTask(cwd: string, ref: string): Promise<string> {
   const { tests, support } = hiddenFiles(cwd, task);
   if (!tests.length) throw new Error(`${task} adds or changes no tests.`);
   for (const [name, tree, shouldPass] of [["after", task, true], ["before", `${task}^`, false]] as const) {
-    const folder = emptyFolder(cwd, `${task}-${name}`);
-    exportTree(cwd, tree, folder);
-    await prepare(config, folder);
-    addHiddenFiles(cwd, task, [...tests, ...support], folder);
-    const failed = await failingTests(config, tests, folder);
-    fs.rmSync(folder, { recursive: true, force: true });
+    const folder = newFolder(`${task}-${name}`);
+    let failed: string[];
+    try {
+      exportTree(cwd, tree, folder);
+      await prepare(config, folder);
+      addHiddenFiles(cwd, task, [...tests, ...support], folder);
+      failed = await failingTests(config, tests, folder);
+    } finally {
+      removeFolder(folder);
+    }
     if (shouldPass && failed.length) throw new Error(`Not usable: with the real solution these tests still fail: ${failed.join(", ")}`);
     if (!shouldPass && !failed.length) throw new Error("Not usable: the tests already pass on the code before this commit.");
   }
@@ -201,7 +222,7 @@ function removeHarness(folder: string): void {
 function removeManagedBlock(folder: string): void {
   for (const name of ["AGENTS.md", "CLAUDE.md"]) {
     const file = path.join(folder, name);
-    if (fs.existsSync(file)) fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace(MANAGED_BLOCK, "\n"));
+    if (fs.existsSync(file)) writeInside(folder, name, fs.readFileSync(file, "utf8").replace(MANAGED_BLOCK, "\n"));
   }
 }
 
@@ -227,13 +248,13 @@ async function session(config: Config, folder: string, request: string): Promise
   fs.writeFileSync(settings, JSON.stringify({ permissions: { allow } }));
   const command = [
     "claude", "-p", "--output-format", "json", "--setting-sources", "project", "--strict-mcp-config", "--permission-mode", "acceptEdits",
-    "--max-budget-usd", String(config.maxUsd), "--settings", `"${settings}"`,
+    "--max-budget-usd", String(config.maxUsd), "--settings", settings,
     ...(config.model ? ["--model", config.model] : []),
     ...(config.effort ? ["--effort", config.effort] : []),
-  ].join(" ");
+  ];
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !PARENT_SESSION.test(name)));
   const started = Date.now();
-  const run = await shell(command, folder, request, env);
+  const run = await program(command, folder, request, env);
   const minutes = (Date.now() - started) / 60_000;
   const report = parseReport(run.stdout);
   if (!report || (report.is_error && !report.total_cost_usd)) {
@@ -242,8 +263,7 @@ async function session(config: Config, folder: string, request: string): Promise
   return { usd: report.total_cost_usd ?? 0, minutes, sessionError: report.is_error ? report.subtype ?? "error" : null };
 }
 
-async function attempt(cwd: string, config: Config, task: string, arm: Arm, number: number): Promise<Result> {
-  const folder = emptyFolder(cwd, `${task}-${arm}-${number}`);
+async function attempt(cwd: string, config: Config, task: string, arm: Arm, number: number, folder: string): Promise<Result> {
   exportTree(cwd, `${task}^`, folder);
   if (arm === "arche") installHarness(folder);
   else removeHarness(folder);
@@ -286,12 +306,14 @@ async function runBench(cwd: string, tries: number, parallel: number): Promise<n
   const worker = async () => {
     for (let job = queue.shift(); job; job = queue.shift()) {
       const name = `${job.task} ${job.arm} ${job.number}`;
+      const folder = newFolder(`${job.task}-${job.arm}-${job.number}`);
       try {
-        const result = await attempt(cwd, config, job.task, job.arm, job.number);
+        const result = await attempt(cwd, config, job.task, job.arm, job.number, folder);
         fs.appendFileSync(resultsFile(cwd), `${JSON.stringify(result)}\n`);
         console.log(`${name}: ${result.solved ? "solved" : "failed"}, $${result.usd.toFixed(2)}, ${result.minutes.toFixed(0)} min`);
       } catch (error) {
         broken += 1;
+        removeFolder(folder);
         console.error(`${name}: not counted. ${error instanceof Error ? error.message : String(error)}`);
       }
     }
@@ -347,6 +369,10 @@ function wholeNumber(args: string[], name: string, fallback: number): number {
 
 export async function benchCommand(args: string[], cwd = process.cwd()): Promise<number> {
   const [action, ref] = args.filter((arg) => !arg.startsWith("--"));
+  if (!action) {
+    console.log(USAGE);
+    return 0;
+  }
   const root = git(cwd, ["rev-parse", "--show-toplevel"]).trim();
   if (action === "find") {
     for (const c of findCandidates(root)) console.log(`${c.commit}  ${c.date}  ${c.files} files, ${c.lines} lines, ${c.tests.length} tests  ${c.subject}`);
@@ -366,5 +392,5 @@ export async function benchCommand(args: string[], cwd = process.cwd()): Promise
     return 0;
   }
   console.log(USAGE);
-  return action ? 1 : 0;
+  return 1;
 }

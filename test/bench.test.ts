@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { findCandidates, formatReport, type Result } from "../bin/lib/bench.js";
+import { findCandidates, formatReport, type Result, writeInside } from "../bin/lib/bench.js";
 
 const CLI = path.join(import.meta.dirname, "..", "bin", "cli.ts");
 const TSX = path.join(import.meta.dirname, "..", "node_modules", "tsx", "dist", "cli.mjs");
@@ -23,6 +23,7 @@ function project() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "bench-"));
   const bin = fs.mkdtempSync(path.join(os.tmpdir(), "bench-bin-"));
   fs.writeFileSync(path.join(bin, "claude"), FAKE_CLAUDE, { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, "claude.cmd"), '@node "%~dp0claude" %*\r\n');
   const write = (file: string, text: string) => {
     fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
     fs.writeFileSync(path.join(root, file), text);
@@ -58,7 +59,7 @@ function withFeature() {
   repo.write("test/fixtures/two.json", "2");
   repo.write("test/sum.test.cjs", "require('node:test')('sum', () => require('node:assert').strictEqual(require('../src/sum.cjs')(1, 1), require('./fixtures/two.json')));");
   const feature = repo.commit("feat: add numbers");
-  repo.write(".agent-arche/bench/config.json", JSON.stringify({ test: "node --test {file}", check: "node --check src/sum.cjs" }));
+  repo.write(".agent-arche/bench/config.json", JSON.stringify({ test: ["node", "--test", "{file}"], check: "node --check src/sum.cjs" }));
   return { ...repo, feature, request: path.join(repo.root, ".agent-arche", "bench", `${feature}.md`) };
 }
 
@@ -126,12 +127,12 @@ test("run leaves out a session that could not start, and a later run tries it ag
   repo.bench("add", repo.feature);
   fs.writeFileSync(repo.request, "Add two numbers.");
   for (const [setup, reason] of [["exit 3", /not counted.*failed in/], ["echo > signed-out", /not counted.*run \/login/]] as const) {
-    repo.write(".agent-arche/bench/config.json", JSON.stringify({ test: "node --test {file}", check: "", setup }));
+    repo.write(".agent-arche/bench/config.json", JSON.stringify({ test: ["node", "--test", "{file}"], check: "", setup }));
     const broken = repo.bench("run", "--tries=1");
     assert.strictEqual(broken.status, 1);
     assert.match(broken.output, reason);
   }
-  repo.write(".agent-arche/bench/config.json", JSON.stringify({ test: "node --test {file}", check: "" }));
+  repo.write(".agent-arche/bench/config.json", JSON.stringify({ test: ["node", "--test", "{file}"], check: "" }));
   assert.match(repo.bench("run", "--tries=1").output, /agent-arche\s+1\/1\s+-/);
 });
 
@@ -143,4 +144,41 @@ test("report warns while too few tasks differ", () => {
   assert.match(formatReport(six.slice(0, 4)), /still be chance/);
   assert.doesNotMatch(formatReport(six), /still be chance/);
   assert.match(formatReport([result("bad", "plain", true), result("bad", "arche", false)]), /Look at: bad/);
+});
+
+test("a test path with spaces and shell characters is passed on as one argument", () => {
+  const repo = withFeature();
+  const odd = "test/(admin) [id]/a $(touch leaked) & %PATH% b.test.cjs";
+  repo.write(odd, "require('node:test')('odd', () => require('node:assert').strictEqual(require('../../src/minus.cjs')(3, 1), 2));");
+  repo.write("src/minus.cjs", "module.exports = (a, b) => a - b;");
+  repo.commit("feat: subtract");
+  repo.write(".agent-arche/bench/config.json", JSON.stringify({ test: ["node", "{file}"] }));
+  const added = repo.bench("add", "HEAD");
+  assert.strictEqual(added.status, 0, added.output);
+});
+
+test("runs in clones with the same name keep separate working copies", () => {
+  const repo = withFeature();
+  repo.bench("add", repo.feature);
+  fs.writeFileSync(repo.request, "Add two numbers.");
+  const folders = () => fs.readFileSync(path.join(repo.root, ".agent-arche/bench/results.jsonl"), "utf8").trim().split("\n").map((l) => (JSON.parse(l) as Result).folder);
+  repo.bench("run", "--tries=1");
+  const first = folders();
+  fs.rmSync(path.join(repo.root, ".agent-arche/bench/results.jsonl"));
+  repo.bench("run", "--tries=1");
+  for (const folder of first) {
+    assert.ok(fs.existsSync(path.join(folder, "seen.json")), "an earlier run is left alone");
+    assert.ok(!folders().includes(folder));
+  }
+});
+
+test("files are never written through a link that leaves the working copy", () => {
+  const [inside, outside] = ["in-", "out-"].map((name) => fs.mkdtempSync(path.join(os.tmpdir(), name)));
+  fs.writeFileSync(path.join(outside, "keep.txt"), "mine");
+  fs.symlinkSync(outside, path.join(inside, "test"), "junction");
+  assert.throws(() => writeInside(inside, "test/keep.txt", "changed"), /link/);
+  fs.symlinkSync(path.join(outside, "keep.txt"), path.join(inside, "AGENTS.md"));
+  writeInside(inside, "AGENTS.md", "changed");
+  assert.strictEqual(fs.readFileSync(path.join(outside, "keep.txt"), "utf8"), "mine");
+  assert.strictEqual(fs.readFileSync(path.join(inside, "AGENTS.md"), "utf8"), "changed");
 });

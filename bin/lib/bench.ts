@@ -237,6 +237,13 @@ function installHarness(folder: string): void {
   if (run.status !== 0) throw new Error(`Installing agent-arche failed: ${(run.stdout + run.stderr).slice(-800)}`);
 }
 
+function gitBash(cwd: string): NodeJS.ProcessEnv {
+  if (process.platform !== "win32" || process.env.CLAUDE_CODE_GIT_BASH_PATH) return {};
+  const bash = path.resolve(git(cwd, ["--exec-path"]).trim(), "..", "..", "..", "bin", "bash.exe");
+  if (!fs.existsSync(bash)) throw new Error("Git Bash not found. Install Git for Windows, or set CLAUDE_CODE_GIT_BASH_PATH to its bash.exe.");
+  return { CLAUDE_CODE_GIT_BASH_PATH: bash };
+}
+
 export function instructionsAbove(folder: string): string[] {
   const above: string[] = [];
   for (let dir = path.dirname(folder); ; dir = path.dirname(dir)) {
@@ -264,7 +271,7 @@ async function session(config: Config, folder: string, request: string): Promise
     ...(config.model ? ["--model", config.model] : []),
     ...(config.effort ? ["--effort", config.effort] : []),
   ];
-  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !PARENT_SESSION.test(name)));
+  const env = { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !PARENT_SESSION.test(name))), ...gitBash(folder) };
   const started = Date.now();
   const run = await program(command, folder, request, env);
   const minutes = (Date.now() - started) / 60_000;

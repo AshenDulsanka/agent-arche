@@ -12,7 +12,7 @@ const TSX = path.join(import.meta.dirname, "..", "node_modules", "tsx", "dist", 
 const FAKE_CLAUDE = `#!/usr/bin/env node
 const fs = require('node:fs');
 const request = fs.readFileSync(0, 'utf8');
-const seen = { request, args: process.argv.slice(2), history: require('node:child_process').execSync('git log --oneline').toString().trim().split('\\n').length, hidden: fs.existsSync('test/sum.test.cjs'), secrets: Object.keys(process.env).filter((k) => k.startsWith('ORCA_')) };
+const seen = { request, args: process.argv.slice(2), history: require('node:child_process').execSync('git log --oneline').toString().trim().split('\\n').length, hidden: fs.existsSync('test/sum.test.cjs'), bash: process.env.CLAUDE_CODE_GIT_BASH_PATH, secrets: Object.keys(process.env).filter((k) => k.startsWith('ORCA_')) };
 fs.writeFileSync('seen.json', JSON.stringify(seen));
 if (fs.existsSync('.claude/arche/arche.cjs')) fs.writeFileSync('src/sum.cjs', 'module.exports = (a, b) => a + b;');
 const signedOut = fs.existsSync('signed-out');
@@ -113,6 +113,7 @@ test("run compares both versions on hidden tests and never leaks the answer", ()
     assert.strictEqual(seen.hidden, false);
     assert.deepStrictEqual(seen.secrets, []);
     assert.strictEqual(seen.args[seen.args.indexOf("--disallowedTools") + 1], "PowerShell", "only the allowed shell programs run");
+    if (process.platform === "win32") assert.ok(fs.existsSync(seen.bash), "Claude gets a shell");
     const settings = JSON.parse(fs.readFileSync(seen.args[seen.args.indexOf("--settings") + 1], "utf8"));
     assert.ok(settings.claudeMdExcludes.includes(`${path.dirname(path.dirname(folder)).replace(/\\/g, "/")}/.claude/**`), "instructions above the copy are left out");
     assert.strictEqual(fs.realpathSync.native(folder), folder, "no short Windows names, which Claude refuses to edit");

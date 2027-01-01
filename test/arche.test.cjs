@@ -328,6 +328,31 @@ test('test guard: sees deleted tests and committed changes, ignores edits made b
   assert.doesNotMatch(asked.reason, /price\.test/, 'the user had already changed this file');
 });
 
+test('test guard: a test file that was already changed is compared with its state at the start', () => {
+  const r = reviewRepo();
+  r.write('test/price.test.cjs', "assert.equal(price(1), 11);\nassert.equal(price(2), 21);\n");
+  r.write('test/fresh.test.cjs', 'check(1);\ncheck(2);\n');
+  r.start('w');
+  r.write('test/price.test.cjs', "assert.equal(price(1), 11);\n");
+  fs.unlinkSync(path.join(r.dir, 'test', 'fresh.test.cjs'));
+  const asked = r.stop('w');
+  assert.match(asked.reason, /test\/price\.test\.cjs:2.*price\(2\), 21/);
+  assert.match(asked.reason, /test\/fresh\.test\.cjs:1 check\(1\)/);
+  assert.doesNotMatch(asked.reason, /price\(1\)/);
+  const [, blob] = /git show ([0-9a-f]+)`/.exec(asked.reason);
+  assert.match(r.sh('show', blob).stdout, /check\(2\)|price\(2\), 21/, 'the version from the session start can be read back');
+});
+
+test('mem verify: changes the frontmatter only, not the same words in the text', () => {
+  const r = repo();
+  r.write('memory/cards/DEC-001.md', '---\ntype: Decision\ndescription: "Cards have examples"\nstatus: stable\n---\n\nExample:\n\nstale_after: "2020-01-01"\nverified: never\n');
+  r.run(['mem', 'verify', 'DEC-001']);
+  const [, front, body] = fs.readFileSync(path.join(r.dir, 'memory/cards/DEC-001.md'), 'utf8').split(/^---$/m);
+  assert.match(front, /^stale_after: "20[3-9]\d|^stale_after: "202[7-9]/m);
+  assert.match(front, /^verified: \{ by:/m);
+  assert.match(body, /stale_after: "2020-01-01"\nverified: never/);
+});
+
 test('second look: asked once per sizeable change, again only after another one', () => {
   const r = reviewRepo();
   r.start('l');

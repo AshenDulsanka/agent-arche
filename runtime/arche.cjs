@@ -340,8 +340,10 @@ function memAdd(kind, summary, opts) {
 }
 
 function setFrontmatterField(text, key, value) {
+  const end = /\r?\n---(\r?\n|$)/.exec(text).index;
+  const front = text.slice(0, end);
   const re = new RegExp(`^${key}:.*$`, 'm');
-  return re.test(text) ? text.replace(re, () => `${key}: ${value}`) : text.replace(/\r?\n---(\r?\n|$)/, (end) => `\n${key}: ${value}${end}`);
+  return `${re.test(front) ? front.replace(re, () => `${key}: ${value}`) : `${front}\n${key}: ${value}`}${text.slice(end)}`;
 }
 
 function memVerify(id) {
@@ -644,7 +646,7 @@ function rememberSessionStart(input) {
   local.sessionStart = Object.fromEntries([...keep, [input.session_id, key]]);
   const head = git(['rev-parse', '--short', 'HEAD']);
   if (head) {
-    const base = { head, lines: changedLines(head), dirtyTests: workingTreeFiles().filter((f) => TEST_FILE.test(f)), askedTests: '' };
+    const base = { head, lines: changedLines(head), dirtyTests: savedVersions(workingTreeFiles().filter((f) => TEST_FILE.test(f))), askedTests: '' };
     local.reviewBase = Object.fromEntries([...Object.entries(local.reviewBase || {}).slice(-9), [input.session_id, base]]);
   }
   writeJson(LOCAL_FILE(), local);
@@ -856,24 +858,38 @@ function changedLines(ref) {
   return sourceFiles(untrackedFiles() || []).reduce((n, f) => n + (read(p(f)) || '').split('\n').length - 1, count);
 }
 
-// Lines of existing tests that are gone since a commit. A line that only moved or was indented is kept.
+// Keeps today's content of uncommitted files in the Git object store: file -> blob, null when deleted.
+function savedVersions(files) {
+  return Object.fromEntries(files.map((f) => [f, fs.existsSync(p(f)) ? git(['hash-object', '-w', '--', f]) : null]));
+}
+
+// Lines of existing tests that are gone since the session started. A line that only moved or was indented is kept.
 function droppedChecks(base) {
   const diff = git(['-c', 'core.quotePath=false', 'diff', '--unified=0', '--no-color', '--no-ext-diff', '--no-renames', base.head]) || '';
-  const dropped = [];
-  for (const part of diff.split(/^diff --git /m).slice(1)) {
+  const dropped = diff.split(/^diff --git /m).slice(1).flatMap((part) => {
     const file = (/^--- a\/(.+)$/m.exec(part) || [])[1];
-    if (!file || !TEST_FILE.test(file) || base.dirtyTests.includes(file)) continue;
-    const body = part.slice(part.indexOf('\n@@') + 1).split('\n');
-    const added = new Set(body.filter((l) => l.startsWith('+')).map((l) => l.slice(1).trim()));
-    let line = 0;
-    for (const l of body) {
-      const hunk = /^@@ -(\d+)/.exec(l);
-      if (hunk) line = Number(hunk[1]);
-      else if (l.startsWith('-')) {
-        const text = l.slice(1).trim();
-        if (!NOT_A_CHECK.test(text) && !added.has(text)) dropped.push(`${file}:${line} ${text.slice(0, 140)}`);
-        line += 1;
-      }
+    return file && TEST_FILE.test(file) && !(file in base.dirtyTests) ? droppedLines(part, file, `${base.head}:${file}`) : [];
+  });
+  for (const [file, blob] of Object.entries(base.dirtyTests)) {
+    if (!blob) continue;
+    const now = fs.existsSync(p(file)) ? git(['hash-object', '-w', '--', file]) : git(['hash-object', '-w', '--stdin'], { input: '' });
+    if (now && now !== blob) dropped.push(...droppedLines(git(['diff', '--unified=0', '--no-color', '--no-ext-diff', blob, now]) || '', file, blob));
+  }
+  return dropped;
+}
+
+function droppedLines(part, file, old) {
+  const dropped = [];
+  const body = part.slice(part.indexOf('\n@@') + 1).split('\n');
+  const added = new Set(body.filter((l) => l.startsWith('+')).map((l) => l.slice(1).trim()));
+  let line = 0;
+  for (const l of body) {
+    const hunk = /^@@ -(\d+)/.exec(l);
+    if (hunk) line = Number(hunk[1]);
+    else if (l.startsWith('-')) {
+      const text = l.slice(1).trim();
+      if (!NOT_A_CHECK.test(text) && !added.has(text)) dropped.push({ old, text: `${file}:${line} ${text.slice(0, 140)}` });
+      line += 1;
     }
   }
   return dropped;
@@ -901,13 +917,13 @@ function reviewQuestion(session) {
   if (!base) return null;
   const asks = [];
   const dropped = droppedChecks(base);
-  const key = dropped.join('\n');
+  const key = dropped.map((d) => d.text).join('\n');
   if (key && key !== base.askedTests) {
     asks.push([
       'These checks were in existing tests before your change and are gone or different now:',
-      ...dropped.slice(0, 12).map((d) => `- ${d}`),
+      ...dropped.slice(0, 12).map((d) => `- ${d.text}`),
       ...(dropped.length > 12 ? [`- … ${dropped.length - 12} more`] : []),
-      `An existing test states behaviour someone relies on, and its setup counts too: a stub or argument it now needs means the code depends on something it did not before. For each file, run the old version (for example \`git show ${base.head}:${dropped[0].replace(/:\d+ .*$/, '')}\`) against your code and read why it fails. Keep your edit only where the user's request names that change, and tell the user. Everywhere else, put the old lines back unchanged and fix the code until they pass.`,
+      `An existing test states behaviour someone relies on, and its setup counts too: a stub or argument it now needs means the code depends on something it did not before. For each file, run the old version (for example \`git show ${dropped[0].old}\`) against your code and read why it fails. Keep your edit only where the user's request names that change, and tell the user. Everywhere else, put the old lines back unchanged and fix the code until they pass.`,
     ].join('\n'));
   }
   const min = config().secondLookLines;

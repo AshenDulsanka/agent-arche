@@ -163,8 +163,12 @@ function stripManaged(value: JsonValue | undefined): JsonValue | undefined {
     const hooks: { [key: string]: JsonValue } = {};
     for (const [event, groups] of Object.entries(out.hooks)) {
       if (!Array.isArray(groups)) { hooks[event] = groups; continue; }
-      const kept = groups.filter((group) => !(isJsonObject(group) && Array.isArray(group.hooks)
-        && group.hooks.some((hook) => MANAGED_HOOK.test(hookCommand(hook)))));
+      const kept = groups.flatMap((group) => {
+        if (!isJsonObject(group) || !Array.isArray(group.hooks)) return [group];
+        const own = group.hooks.filter((hook) => !MANAGED_HOOK.test(hookCommand(hook)));
+        if (own.length === group.hooks.length) return [group];
+        return own.length ? [{ ...group, hooks: own }] : [];
+      });
       if (kept.length) hooks[event] = kept;
     }
     out.hooks = hooks;

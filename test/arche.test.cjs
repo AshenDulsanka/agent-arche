@@ -275,3 +275,16 @@ test('hooks never crash the session on bad input', () => {
     assert.strictEqual(res.status, 0, `${h}: ${res.stderr}`);
   }
 });
+
+test('stop gate: a failure is not reused when files changed while the check ran', () => {
+  const r = repo();
+  r.write('.agent-arche/config.json', JSON.stringify({ checks: { fast: 'node edit-then-fail.cjs' } }));
+  r.write('edit-then-fail.cjs', "const fs = require('fs'); if (!fs.existsSync('late.ts')) fs.writeFileSync('late.ts', 'export {};'); process.exit(1);");
+  r.sh('add', '-A'); r.sh('commit', '-qm', 'setup');
+  r.run(['hook', 'session-start'], { session_id: 'p' });
+  r.write('src/x.ts', 'export {};\n');
+  const stop = () => r.run(['hook', 'stop'], { session_id: 'p', stop_hook_active: true }).json();
+  assert.strictEqual(stop().decision, 'block');
+  assert.strictEqual(stop().decision, 'block', 'late.ts was never checked');
+  assert.strictEqual(stop().decision, undefined, 'the tree was stable this time');
+});

@@ -58,3 +58,13 @@ test("an update keeps the user's own hooks, also when they start node directly",
   assert.strictEqual(settings.hooks.PreToolUse?.length, 3);
   assert.deepStrictEqual(again(), settings);
 });
+
+test("an update keeps a user's hook that shares a group with an old agent-arche hook", () => {
+  const safety = { type: "command", command: "node scripts/my-safety.cjs" };
+  const { settings, again } = install({
+    hooks: { PreToolUse: [{ matcher: "Bash", hooks: [SHELL_FORM("pre-tool"), safety] }] },
+  });
+  assert.deepStrictEqual(settings.hooks.PreToolUse?.[0], { matcher: "Bash", hooks: [safety] });
+  assert.strictEqual(hooksOf(settings, "PreToolUse").length, 2);
+  assert.deepStrictEqual(again(), settings);
+});

@@ -808,7 +808,7 @@ function hookStop(input) {
   const dirty = workingTreeFiles();
 
   const result = runCheck(false);
-  if (!result.ok) return block(`${result.message}\nFix these, then finish. If a failure was there before your change, prove it and tell the user.`, treeKey());
+  if (!result.ok) return block(`${result.message}\nFix these, then finish. If a failure was there before your change, prove it and tell the user.`, treeKey() === tree ? tree : null);
 
   if (dirty.some((f) => f.startsWith('memory/'))) {
     const mem = memCheck();

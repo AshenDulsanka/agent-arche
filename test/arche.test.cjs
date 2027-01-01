@@ -337,6 +337,8 @@ test('second look: asked once per sizeable change, again only after another one'
   const look = r.stop('l');
   assert.strictEqual(look.decision, 'block');
   assert.match(look.reason, /word for word/);
+  assert.match(look.reason, /throwaway test and run it/, 'the reviewer proves bugs by running code');
+  assert.match(look.reason, /never a decision for the user/, 'missing points are fixed, not handed back');
   assert.match(look.reason, new RegExp(r.sh('rev-parse', '--short', 'HEAD').stdout.trim()));
   r.write('src/new.js', r.lines(70));
   assert.deepStrictEqual(r.stop('l'), {}, 'fixing its findings does not start another');

@@ -880,16 +880,16 @@ function droppedChecks(base) {
 }
 
 const LOOKER = {
-  claude: (own) => `Start one fresh subagent (Agent tool, \`${own ? 'reviewer' : 'general-purpose'}\`, run_in_background: false)`,
-  codex: (own) => `Spawn one fresh ${own ? '`reviewer` ' : ''}agent`,
+  claude: 'Start one fresh subagent (Agent tool, `general-purpose`, model: "opus", run_in_background: false)',
+  codex: 'Spawn one fresh agent',
 };
 
 function secondLook(head) {
-  const own = fs.existsSync(path.join(__dirname, '..', 'agents', PLATFORM === 'claude' ? 'reviewer.md' : 'reviewer.toml'));
   return [
-    `Second look before you finish. ${LOOKER[PLATFORM](own)} that has not seen this work, wait for it, and give it the user's request word for word and this task:`,
-    `"Read \`git diff ${head}\` and the untracked files, then the code around them. Go through the request point by point and report each one that is missing or only partly done. Follow every new or changed value, field and rule to each place that stores, checks, sends or shows it, database constraints and migrations included. Report every real bug: edge cases, callers and screens that were missed, wrong order of steps, behaviour that changed without being asked. Try inputs that could break it. Each finding needs file:line and the input or steps that fail. No style remarks. Do not edit files."`,
-    'Check each finding against the code, fix the real ones with a test and run the checks. Leave one open only when the user has to decide it, not because it is extra work.',
+    `Second look before you finish. ${LOOKER[PLATFORM]} that has not seen this work, wait for it, and give it the user's request word for word and this task:`,
+    `"Read \`git diff ${head}\` and the untracked files, then the code around them. Go through the request sentence by sentence and report each point that is missing or only partly done. Follow every new or changed value, field and rule to each place that stores, checks, sends or shows it, database constraints and migrations included. Then try to break it: two people at once, retries, late or repeated calls, expired sessions and deadlines, deleted and restored records, every role, ids that belong to someone else. Do not stop at reading: for each suspicion write a small throwaway test and run it with the project's own test commands, integration tests included when they can run here. Report only what you proved, with file:line, the steps and the output you saw, and what you could not run. No style remarks. Do not change the work itself, and delete your throwaway files at the end."`,
+    'Fix every proven finding, with a test. A missing request point, lost or leaked data, wrong money or a broken permission is never a decision for the user: fix it, also when it is extra work. Ask the user only when the request allows both answers and neither breaks anything.',
+    'Then let the same agent run its proofs again on the fixed code and look at the fixes themselves. Repeat until it finds nothing serious, at most three rounds, and run the checks.',
   ].join('\n');
 }
 

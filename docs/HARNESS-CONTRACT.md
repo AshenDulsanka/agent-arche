@@ -37,7 +37,7 @@ One Node script with no dependencies, installed at `.claude/arche/arche.cjs` (Cl
 - UserPromptSubmit: up to 3 matching memory summaries, only above a score threshold.
 - PreToolUse: blocks destructive commands and secret reads; blocks `git push` / `gh pr create` until the tree has no uncommitted tracked changes and `check --full` passed on that commit.
 - PostToolUse (edits): formats and lints only the edited file when a fast per-file command is configured.
-- Stop: runs `check`; on failure the agent must continue. Questions each changed or removed line of an existing test once (test guard), and after a change of `secondLookLines` source lines (default 40, 0 turns it off) asks for a review by a fresh agent (second look). Reminds once about deslop if changed files are not cleaned, and runs `mem check` if `memory/` changed.
+- Stop: runs `check`; on failure the agent must continue. Questions each changed or removed line of an existing test once (test guard), and after a change of `secondLookLines` source lines (default 40, 0 turns it off) asks for a review by a fresh agent that proves its findings by running code, until nothing serious is left or three rounds are done (second look). Reminds once about deslop if changed files are not cleaned, and runs `mem check` if `memory/` changed.
 - PreCompact: tells compaction what to keep.
 
 ## Subagents (installed by the subagents scope)

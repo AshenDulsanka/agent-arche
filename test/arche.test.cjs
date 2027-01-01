@@ -372,15 +372,17 @@ test('second look: asked once per sizeable change, again only after another one'
   assert.match(look.reason, /write a small test for each/, 'the reviewer proves bugs by running code');
   assert.match(look.reason, /full test suites .* background/, 'the suites run next to the reviewer, not before it');
   assert.match(look.reason, /move those tests into the project's test files/, 'proofs are kept, not written again');
-  assert.match(look.reason, /no third look/);
   assert.match(look.reason, /never a decision for the user/, 'missing points are fixed, not handed back');
   assert.match(look.reason, new RegExp(r.sh('rev-parse', '--short', 'HEAD').stdout.trim()));
-  r.write('src/new.js', r.lines(70));
+  assert.match(look.reason, /one look is enough/, 'a small change gets no look at the fixes');
+  r.write('src/new.js', r.lines(130));
   assert.deepStrictEqual(r.stop('l'), {}, 'fixing its findings does not start another');
-  r.write('src/more.js', r.lines(60));
-  assert.strictEqual(r.stop('l').decision, 'block', 'a further sizeable change is looked at again');
-  r.write('src/new.js', r.lines(120));
-  assert.deepStrictEqual(r.stop('l'), {}, 'fixes to a big change are small next to it, even above the minimum');
+  r.write('src/more.js', r.lines(260));
+  const second = r.stop('l');
+  assert.strictEqual(second.decision, 'block', 'a large piece of new work is looked at again');
+  assert.match(second.reason, /no third look/, 'serious fixes in a large change get one more look');
+  r.write('src/new.js', r.lines(300));
+  assert.deepStrictEqual(r.stop('l'), {}, 'fixes after the last look do not start another');
 });
 
 test('second look: work from before the session does not count, and it can be turned off', () => {

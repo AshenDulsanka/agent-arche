@@ -25,6 +25,7 @@ const LIMITS = {
   outputLines: 40,
   stopBlocks: 3,
   secondLookLines: 40,
+  largeChangeLines: 200,
 };
 
 // ─── paths and files ─────────────────────────────────────────────────────────
@@ -903,14 +904,14 @@ const LOOKER = {
   codex: () => 'one fresh agent',
 };
 
-function secondLook(head) {
+function secondLook(head, count) {
   return [
     'Second look before you finish. Start both of these now, side by side:',
     '1. The full test suites that have not run on this code yet, integration tests included, in one background command. Nothing else runs them, so do not wait for them first.',
     `2. Start ${LOOKER[PLATFORM]('opus')} that has not seen this work, and give it the user's request word for word and this task:`,
     `"Read \`git diff ${head}\` and the untracked files, then the code around them, several files per step. Go through the request sentence by sentence and report each point that is missing or only partly done. Follow every new or changed value, field and rule to each place that stores, checks, sends or shows it, database constraints and migrations included. Then try to break it: two people at once, retries, late or repeated calls, expired sessions and deadlines, deleted and restored records, every role, ids that belong to someone else. Do not stop at reading: collect your suspicions, write a small test for each in one new test file, and run that file with the project's own test command. The full suites, lint and type checks already run elsewhere, so leave them out. Report only what you proved, with file:line and the output you saw, and what you could not run. No style remarks. Do not change the work itself. Keep in your file only the tests that fail because of a proven problem, stating the right behaviour, and name the file."`,
     'Fix every proven finding, all in one go, until its tests pass. Then move those tests into the project\'s test files and delete the extra file. A missing request point, lost or leaked data, wrong money or a broken permission is never a decision for the user: fix it, also when it is extra work. Ask the user only when the request allows both answers and neither breaks anything. While you fix, run only the tests of what you touch.',
-    `If a finding was that serious, fixes can break something new: start ${LOOKER[PLATFORM]('sonnet')}, not the first one again. Give it each finding, what you changed for it and in which files, and the same way of working, but only to break those fixes and what they touch. Fix what it proves. There is no third look.`,
+    count < LIMITS.largeChangeLines ? 'This change is small, so one look is enough: do not start another for the fixes.' : `If a finding was that serious, fixes can break something new: start ${LOOKER[PLATFORM]('sonnet')}, not the first one again. Give it each finding, what you changed for it and in which files, and the same way of working, but only to break those fixes and what they touch. Fix what it proves. There is no third look. Without such a finding, skip this.`,
     'At the end run the full suites and the checks once on the final code, in one command. After a failure rerun only what failed.',
   ].join('\n');
 }
@@ -934,9 +935,9 @@ function reviewQuestion(session) {
   }
   const min = config().secondLookLines;
   const count = changedLines(base.head);
-  // Fixes to what a look found are small next to the change; only new work of some size gets another.
-  const look = min > 0 && count - base.lines >= Math.max(min, (base.looked || 0) / 2);
-  if (look) asks.push(secondLook(base.head));
+  const newWorkForAnotherLook = Math.max(LIMITS.largeChangeLines, (base.looked || 0) / 2);
+  const look = min > 0 && count - base.lines >= (base.looked ? newWorkForAnotherLook : min);
+  if (look) asks.push(secondLook(base.head, count - base.lines));
   if (!asks.length) return null;
   asks.push(FULL_REPORT);
   const fresh = readJson(LOCAL_FILE(), {});

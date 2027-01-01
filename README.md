@@ -148,7 +148,7 @@ What the harness does:
 - **Less re-reading:** subagents absorb wide searches and long logs; tool and MCP output is capped; compaction keeps decisions and failures and drops re-readable content.
 - **No wasted gates:** checks are cached per working tree, skipped for sessions that changed nothing, and capped at three blocks.
 - **Less rework:** the Stop and push gates catch failures before a reviewer does.
-- **Done means done:** before a session may finish, edits to existing tests have to be justified, and after a larger change a fresh agent (Opus in Claude Code) goes through your request and tries to break the work by running it. It runs next to your full test suites, leaves a failing test for every problem it proves, and those tests stay in your project once the problem is fixed. Serious fixes get one more, smaller look. Expect this to cost more and take longer than a session without it. Set `"secondLookLines": 0` in `.agent-arche/config.json` to turn the second look off.
+- **Done means done:** before a session may finish, edits to existing tests have to be justified, and after a larger change a fresh agent (Opus in Claude Code) goes through your request and tries to break the work by running it. It runs next to your full test suites, leaves a failing test for every problem it proves, and those tests stay in your project once the problem is fixed. In a change of 200 lines or more, serious fixes get one more, smaller look. Expect this to cost more and take longer than a session without it. Set `"secondLookLines": 0` in `.agent-arche/config.json` to turn the second look off.
 
 ## Test it on your own code
 

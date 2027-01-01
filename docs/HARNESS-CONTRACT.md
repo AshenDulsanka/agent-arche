@@ -33,7 +33,7 @@ One Node script with no dependencies, installed at `.claude/arche/arche.cjs` (Cl
 
 ## Hooks (installed by the hooks scopes)
 
-- SessionStart: manifest, stale-card count, handoff pointer, one routing line for subagents.
+- SessionStart: two working rules (few full steps; tests and a check against the request), manifest, stale-card count, handoff pointer, one routing line for subagents.
 - UserPromptSubmit: up to 3 matching memory summaries, only above a score threshold.
 - PreToolUse: blocks destructive commands and secret reads; blocks `git push` / `gh pr create` until the tree has no uncommitted tracked changes and `check --full` passed on that commit.
 - PostToolUse (edits): formats and lints only the edited file when a fast per-file command is configured.

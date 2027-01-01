@@ -559,9 +559,12 @@ function context(event, text) {
 
 const ARCHE_CMD = `node .${PLATFORM}/arche/arche.cjs`;
 
+const STEPS = 'Every step re-sends the whole conversation, so take few, full steps: put independent searches, reads and edits in one step, read only the parts of large files you need, and run the checks once when the change is complete.';
+const TESTS = 'Every change in behaviour comes with a test that fails without it, in the nearest existing test file. Before finishing, compare the result with each point of the request.';
+
 const ROUTING = {
-  claude: 'Delegate to subagents only when it saves main context: Explore for wide searches or reading many files; test-runner for test/build runs with long output; reviewer for diff-review or thermo-nuclear-code-quality-review in a fresh context. Do short lookups and all implementation yourself. Run independent tool calls and subagents in parallel.',
-  codex: 'Spawn subagents only when it saves main context: explorer for wide searches or reading many files; test-runner for test/build runs with long output; reviewer for diff-review or thermo-nuclear-code-quality-review in a fresh context. Do short lookups and all implementation yourself. Run independent reads in parallel.',
+  claude: 'Delegate to subagents only when it saves main context: Explore for wide searches or reading many files; test-runner for test/build runs with long output; reviewer for diff-review or thermo-nuclear-code-quality-review in a fresh context. Do short lookups and all implementation yourself. Run independent subagents in parallel.',
+  codex: 'Spawn subagents only when it saves main context: explorer for wide searches or reading many files; test-runner for test/build runs with long output; reviewer for diff-review or thermo-nuclear-code-quality-review in a fresh context. Do short lookups and all implementation yourself.',
 };
 
 function rememberSessionStart(input) {
@@ -578,7 +581,7 @@ function rememberSessionStart(input) {
 
 function hookSessionStart(input) {
   rememberSessionStart(input);
-  const out = [];
+  const out = [STEPS, TESTS];
   if (fs.existsSync(path.join(__dirname, '..', 'agents'))) out.push(ROUTING[PLATFORM]);
   const cfg = config();
   if (cfg.checks.fast || cfg.checks.full) {

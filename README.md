@@ -143,6 +143,7 @@ Codex notes: trust the project and approve the hooks with `/hooks` (Codex asks a
 What the harness does:
 
 - **Cache-friendly by construction:** fixed session-start text, no per-prompt rule injection, an output style instead of prompt rules.
+- **Fewer, fuller steps:** every step re-sends the conversation, so each session is told to group searches, reads and edits, and to run the checks once at the end.
 - **Less re-reading:** subagents absorb wide searches and long logs; tool and MCP output is capped; compaction keeps decisions and failures and drops re-readable content.
 - **No wasted gates:** checks are cached per working tree, skipped for sessions that changed nothing, and capped at three blocks.
 - **Less rework:** the Stop and push gates catch failures before a reviewer does.

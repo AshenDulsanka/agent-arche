@@ -132,6 +132,8 @@ test('session start is small, stable and carries routing, manifest and stale car
   const b = r.run(['hook', 'session-start'], { session_id: 's2' }).json().hookSpecificOutput.additionalContext;
   assert.strictEqual(a, b, 'identical input must give identical context (prompt cache)');
   assert.match(a, /Explore for wide searches/);
+  assert.match(a, /in one step/);
+  assert.match(a, /test that fails without it/);
   assert.match(a, /Purpose: test/);
   assert.match(a, /GOT-001/);
   assert.ok(a.length < 2500, `session context is ${a.length} chars`);

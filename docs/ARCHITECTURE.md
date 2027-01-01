@@ -36,7 +36,7 @@ flowchart TB
 
 | Event | Claude Code | Codex | Does |
 |---|---|---|---|
-| SessionStart | yes | yes | Routing line, check reminder, manifest, stale-card count, handoff pointer |
+| SessionStart | yes | yes | Two working rules (few full steps; tests and a check against the request), routing line, check reminder, manifest, stale-card count, handoff pointer |
 | UserPromptSubmit | yes | yes | Up to 3 memory summaries, only on a clear match |
 | PreToolUse (shell) | yes | yes | Blocks destructive commands and `.env` reads; push gate |
 | PostToolUse (edits) | yes | yes (`apply_patch`) | Per-file lint when `checks.file` is set |
@@ -48,6 +48,8 @@ Design rules for hooks:
 - Claude hooks start `node` directly (`command` plus `args`), never through a shell: without Git Bash,
   Windows runs shell hooks in PowerShell, where `$CLAUDE_PROJECT_DIR` is empty.
 - Every hook is one Node process; the runtime exits early when a hook has nothing to do.
+- Rules that must always apply go in the SessionStart text. Agents rarely open a skill for a plainly
+  worded request, so a skill alone does not enforce anything.
 - SessionStart output depends only on files in the repo, so it is identical across sessions and the
   prompt cache holds.
 - The Stop gate runs only for sessions that changed the tree, caches results by a hash of HEAD plus

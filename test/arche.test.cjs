@@ -371,8 +371,7 @@ test('second look: asked once per sizeable change, again only after another one'
   assert.strictEqual(look.decision, 'block');
   assert.match(look.reason, /word for word/);
   assert.match(look.reason, /write a small test for each/, 'the reviewer proves bugs by running code');
-  assert.match(look.reason, /full test suites .* background/, 'the suites run next to the reviewer, not before it');
-  assert.match(look.reason, /once the log file shows that the full suites have ended, not before/, 'its failing tests stay out of that run');
+  assert.match(look.reason, /Last, run the full test suites/, 'one full run, after the fixes and without the failing tests of the reviewer');
   assert.match(look.reason, /move those tests into the project's test files/, 'proofs are kept, not written again');
   assert.match(look.reason, /never a decision for the user/, 'missing points are fixed, not handed back');
   const [, diff] = look.reason.match(/git (diff [0-9a-f]{40} [0-9a-f]{40})/);

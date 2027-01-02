@@ -369,16 +369,25 @@ test('home repo: a project folder that hangs cannot hang the hook', () => {
   assert.deepStrictEqual(command('git status', repo.dir), {});
 });
 
-test('home repo: a folder name with shell characters reaches the command unchanged', { skip: process.platform === 'win32' }, () => {
-  const { project, hook, edit } = setup();
-  const odd = `${project.dir}-it's $HOME \`x\` 50%!`;
-  fs.renameSync(project.dir, odd);
-  edit(path.join(odd, 'src', 'new.js'));
-  fs.writeFileSync(path.join(odd, 'src', 'new.js'), code(60));
-  const [, command] = hook('stop').reason.match(/Run `(node .* look [0-9a-f]{40} [0-9a-f]{40})`/);
-  const res = spawnSync('sh', ['-c', command], { input: 'Add it', encoding: 'utf8' });
-  assert.strictEqual(res.status, 0, res.stderr);
-  assert.ok(res.stdout.includes(odd));
+test('home repo: folder names with shell characters reach the command unchanged', () => {
+  const { repo, project } = setup();
+  const odd = (dir) => `${dir}-it's $HOME ${'`x`'} 50%!`;
+  fs.renameSync(repo.dir, odd(repo.dir));
+  fs.renameSync(project.dir, odd(project.dir));
+  const file = path.join(odd(project.dir), 'src', 'new.js');
+  const runtime = path.join(odd(repo.dir), '.claude', 'arche', 'arche.cjs');
+  const call = (name, input) => JSON.parse(spawnSync(process.execPath, [runtime, 'hook', name], {
+    encoding: 'utf8', input: JSON.stringify({ session_id: 's', cwd: odd(repo.dir), ...input }), env: { ...process.env, CLAUDE_PROJECT_DIR: odd(repo.dir) },
+  }).stdout);
+  call('pre-tool', { tool_name: 'Edit', tool_input: { file_path: file } });
+  fs.writeFileSync(file, code(60));
+  const [, command] = call('stop').reason.match(/Run `(node .*) look [0-9a-f]{40} [0-9a-f]{40}`/);
+  const shells = process.platform === 'win32' ? [['powershell', '-NoProfile', '-NonInteractive', '-Command']] : [['sh', '-c'], ['bash', '-c']];
+  for (const [name, ...flags] of shells) {
+    const res = spawnSync(name, [...flags, `${command} config`], { encoding: 'utf8' });
+    assert.strictEqual(res.status, 0, `${name}: ${res.stderr}`);
+    assert.strictEqual(JSON.parse(res.stdout).root, odd(project.dir), name);
+  }
 });
 
 test('reviewBefore: state that is damaged or was never complete does not count as reviewed', () => {
@@ -407,4 +416,27 @@ test('reviewBefore: a new project without commits is reviewed as a whole', () =>
   fresh.commit();
   assert.deepStrictEqual(hook('stop'), {});
   assert.match(shell('orca send "Lane ready"').hookSpecificOutput.permissionDecisionReason, /Second look/);
+});
+
+test('reviewBefore: a starting point that failed is replaced, in the home repo too', () => {
+  const { repo, hook, shell } = setup({ reviewBefore: ['Lane ready'] });
+  const projects = path.join(repo.dir, '.agent-arche', 'projects');
+  const session = path.join(projects, fs.readdirSync(projects).find((name) => name.startsWith('session-')));
+  const [file] = fs.readdirSync(session).map((name) => path.join(session, name));
+  const state = JSON.parse(fs.readFileSync(file, 'utf8'));
+  state.reviewBase.s.tree = null;
+  fs.writeFileSync(file, JSON.stringify(state));
+  repo.write('src/new.js', code(60));
+  assert.match(hook('stop').systemMessage, /no starting point/);
+  assert.match(shell('orca send "Lane ready"').hookSpecificOutput.permissionDecisionReason, /Second look/);
+});
+
+test('reviewBefore: commands that only read or print the text are not handovers, anything else is', () => {
+  const { project, edit, shell } = setup({ reviewBefore: ['Lane ready'] });
+  edit(path.join(project.dir, 'src', 'new.js'));
+  project.write('src/new.js', code(60));
+  for (const command of ['printf "Lane ready"', 'grep -r "Lane ready" .', 'echo "Lane ready" | head -1']) assert.deepStrictEqual(shell(command), {}, command);
+  for (const command of ['printf "Lane ready" | orca send', 'echo "Lane ready" > message.txt', './send.sh "Lane ready"']) {
+    assert.strictEqual(shell(command).hookSpecificOutput?.permissionDecision, 'deny', command);
+  }
 });

@@ -728,12 +728,13 @@ function context(event, text) {
 
 function archeCmd() {
   if (!HOME) return `node .${PLATFORM}/arche/arche.cjs`;
-  const quoted = (dir) => {
-    const text = process.platform === 'win32' ? dir.replace(/\\/g, '/') : dir;
-    return /[$`"\\!%]/.test(text) ? `'${text.replaceAll("'", "'\\''")}'` : `"${text}"`;
-  };
-  const project = /[$`"\\!%]/.test(ROOT.replace(/\\/g, process.platform === 'win32' ? '/' : '\\')) ? `"uri:${encodeURIComponent(ROOT).replaceAll("'", '%27').replaceAll('!', '%21')}"` : quoted(ROOT);
-  return `node ${quoted(path.join(HOME, `.${PLATFORM}`, 'arche', 'arche.cjs'))} --project ${project}`;
+  const plain = (file) => (process.platform === 'win32' ? file.replace(/\\/g, '/') : file);
+  const needsCode = (text) => /[$`"\\!%]/.test(text);
+  const encoded = (text) => encodeURIComponent(text).replace(/[!'()*]/g, (ch) => `%${ch.charCodeAt(0).toString(16)}`);
+  const runtime = plain(path.join(HOME, `.${PLATFORM}`, 'arche', 'arche.cjs'));
+  const project = plain(ROOT);
+  const start = needsCode(runtime) ? `node -e "require(decodeURIComponent('${encoded(runtime)}')).main(process.argv.slice(1))" --` : `node "${runtime}"`;
+  return `${start} --project "${needsCode(project) ? `uri:${encoded(project)}` : project}"`;
 }
 
 const STEPS = 'Every step re-sends the whole conversation, so take few, full steps: put independent searches, reads and edits in one step, read only the parts of large files you need, and run the checks once when the change is complete. Send the output of long checks to a file and search that file; never run a check again only to see more of its output.';
@@ -1208,14 +1209,14 @@ function lostState(session) {
   return files.find((file) => { const { state, broken } = readState(file); return broken || !state.root; }) || null;
 }
 
-function startOfBranch(session) {
+function startOfBranch(session, known) {
   const current = git(['rev-parse', '--verify', '--quiet', 'HEAD']);
   const base = current && baseRef();
   const onlyLocal = !base || (!base.startsWith('origin/') && git(['rev-parse', base]) === current);
   const head = (!onlyLocal && git(['merge-base', 'HEAD', base])) || git(['hash-object', '-t', 'tree', '-w', '--stdin'], { input: '' });
   const tree = head && git(['rev-parse', `${head}^{tree}`]);
   if (!tree) return null;
-  const start = { head, tree, dirtyTests: {}, askedTests: '' };
+  const start = { head, dirtyTests: {}, askedTests: '', ...known, tree };
   const { state } = readState(SESSION_FILE(session));
   writeJson(SESSION_FILE(session), { ...state, reviewBase: { ...state.reviewBase, [session]: start } });
   return start;
@@ -1228,8 +1229,8 @@ function handoverProblem(session) {
     const problem = inProject(root, () => {
       const { state } = readState(SESSION_FILE(session));
       const known = (state.reviewBase || {})[session];
-      if (!known && (!HOME || ROOT === HOME)) return null;
-      const base = known || startOfBranch(session);
+      if (!fs.existsSync(p('.git'))) return null;
+      const base = known?.tree ? known : startOfBranch(session, known);
       if (!base) return `The state of ${root} could not be read, so it is not known whether its work was reviewed. Try again; if it stays like this, tell the user.`;
       const due = (base.pending || []).find(({ before, after }) => !fs.existsSync(lookFile(before, after)));
       const question = due ? secondLook(due.before, due.after, due.count) : reviewQuestion(session);
@@ -1521,8 +1522,10 @@ function stopAnswer(input) {
     return { decision: 'block', reason: inOtherProject() ? `In ${ROOT} (if another chat made these changes, say so and finish):\n${reason}` : reason };
   };
   const pass = () => {
+    const base = (local.reviewBase || {})[session];
+    const unseen = base && !base.tree && config().secondLookLines > 0 ? { systemMessage: `agent-arche has no starting point of ${ROOT}, so its work got no second look.` } : {};
     if (gate.blocks) saveGate({ blocks: 0, failedTree: null });
-    return {};
+    return unseen;
   };
   if (gate.blocks >= LIMITS.stopBlocks) return pass();
 

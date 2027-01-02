@@ -45,7 +45,7 @@ npx agent-arche --platform=claude --home --yes
 
 The hooks then follow each project the chat changes, worktrees included: test guard, second look and project memory. Nothing is written into those projects; the state stays in the home repo's `.agent-arche/projects/` (git-ignored). Check commands and the push gate run only in projects that have their own `.agent-arche/config.json`. Projects that are only read are left alone.
 
-If agents hand finished work over with a command, list a text from that command in the home repo's `.agent-arche/config.json`. The second look then comes before the handover instead of after it:
+If agents hand finished work over with a command, list a text from that command (any command that does more than read or print) in the home repo's `.agent-arche/config.json`. The second look then comes before the handover instead of after it:
 
 ```json
 { "home": true, "reviewBefore": ["Lane ready"] }

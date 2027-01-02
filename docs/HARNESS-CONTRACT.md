@@ -39,7 +39,7 @@ changes. Their messages then name the project and give commands as
 
 `reviewBefore: ["text"]` holds back a shell command that contains one of these texts until the second look for the
 session's work is done: the other provider's review finished, or the report of the fresh agent was recorded with
-`look <tree> <tree> --done`.
+`look <tree> <tree> --done`. Commands that only read or print, such as `echo` or `grep` with that text, are never held back.
 
 ## Hooks (installed by the hooks scopes)
 

@@ -574,6 +574,10 @@ test('mem verify: replaces a field over several lines whole and adds to a list o
   assert.match(verify('verified:\n  - by: someone\n    at: "2026-01-01"\n'), /^verified:\n {2}- by: someone\n {4}at: "2026-01-01"\n {2}- \{ by: "agent-arche[^\n]+\nowner: me\n/m);
   assert.match(verify('verified: [{ by: "a" }, { by: "b" }]\n'), /^verified: \[\{ by: "a" \}, \{ by: "b" \}, \{ by: "agent-arche[^\n]+\}\]\nowner: me\n/m);
   assert.match(verify('verified: []\n'), /^verified: \[\{ by: "agent-arche[^\n]+\}\]\n/m);
+  const gap = 'verified:\n  - by: someone\n    note: |\n      one\n\n      two\n';
+  assert.ok(verify(`${gap}# people\n`).includes(`${gap}  - { by: "agent-arche`), 'a blank line inside an entry does not end it');
+  assert.match(verify(`${gap}# people\n`), /\}\n# people\nowner: me\n/, 'comments stay');
+  assert.match(verify('stale_after:\n  - "2026-01-01"\n'), /^stale_after: "[\d-]+"\nowner: me\n/m);
   const odd = 'verified: [{ by: "a" }] # checked twice\n';
   assert.ok(verify(odd).includes(odd), 'what it cannot add to stays as it is');
 });

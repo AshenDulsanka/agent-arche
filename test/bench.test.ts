@@ -218,6 +218,9 @@ test("the installer's own folders are dropped when they link out of the copy", (
   fs.symlinkSync(path.join(outside, "keep"), path.join(folder, "memory", "manifest.md"));
   fs.symlinkSync(path.join(outside, "keep"), path.join(folder, "memory", "cards", "b.md"));
   fs.symlinkSync("a.md", path.join(folder, "memory", "cards", "c.md"));
+  fs.mkdirSync(path.join(folder, "notes"));
+  fs.symlinkSync(path.join(outside, "keep"), path.join(folder, "notes", "manifest.md"));
+  fs.symlinkSync(path.join(folder, "notes"), path.join(folder, "memory", "more"), "junction");
   dropOutsideLinks(folder);
   assert.deepStrictEqual(fs.readdirSync(path.join(folder, "memory")), ["cards"]);
   assert.deepStrictEqual(fs.readdirSync(path.join(folder, "memory", "cards")).sort(), ["a.md", "c.md"]);

@@ -236,7 +236,7 @@ export function dropOutsideLinks(folder: string): void {
     if (entry?.isDirectory()) fs.readdirSync(target).forEach((name) => clean(path.join(target, name)));
     if (!entry?.isSymbolicLink()) return;
     const real = fs.existsSync(target) ? fs.realpathSync(target) : "";
-    if (!real.startsWith(root + path.sep)) fs.unlinkSync(target);
+    if (!real.startsWith(root + path.sep) || fs.statSync(real).isDirectory()) fs.unlinkSync(target);
   };
   for (const entry of [".agent-arche", "memory"]) clean(path.join(folder, entry));
 }

@@ -357,11 +357,15 @@ function appended(field, value) {
 
 function setFrontmatterField(text, key, value) {
   const end = /\r?\n---(\r?\n|$)/.exec(text).index;
-  const front = text.slice(0, end);
-  const re = new RegExp(`^${key}:.*(?:\\r?\\n(?:[ \\t]+\\S.*|-[ \\t].*))*`, 'm');
-  const field = (re.exec(front) || [])[0];
-  const next = (field && appended(field, value)) || `${key}: ${value}`;
-  return `${field ? front.replace(re, () => next) : `${front}\n${next}`}${text.slice(end)}`;
+  const eol = text.slice(0, end).includes('\r\n') ? '\r\n' : '\n';
+  const fields = frontmatterFields(text);
+  const field = fields.find((f) => f.key === key);
+  const old = field ? field.lines : [];
+  const last = old.findLastIndex((line) => line.trim() && !line.startsWith('#')) + 1;
+  const next = (field && key === 'verified' && appended(old.slice(0, last).join('\n'), value)) || `${key}: ${value}`;
+  if (field) field.lines = [...next.split('\n'), ...old.slice(last)];
+  else fields.push({ key, lines: [next] });
+  return `${['---', ...fields.flatMap((f) => f.lines)].join(eol)}${text.slice(end)}`;
 }
 
 function memVerify(id) {

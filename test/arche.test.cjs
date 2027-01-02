@@ -370,12 +370,13 @@ test('second look: asked once per sizeable change, again only after another one'
   const look = r.stop('l');
   assert.strictEqual(look.decision, 'block');
   assert.match(look.reason, /word for word/);
-  assert.match(look.reason, /write a small test for each/, 'the reviewer proves bugs by running code');
+  assert.match(look.reason, /Codex reviews what you wrote/, 'the other provider looks');
+  assert.match(look.reason, /A finding whose test fails is proven/);
   assert.match(look.reason, /Last, run the full test suites/, 'one full run, after the fixes and without the failing tests of the reviewer');
   assert.match(look.reason, /move those tests into the project's test files/, 'proofs are kept, not written again');
   assert.match(look.reason, /never a decision for the user/, 'missing points are fixed, not handed back');
-  const [, diff] = look.reason.match(/git (diff [0-9a-f]{40} [0-9a-f]{40})/);
-  assert.match(r.sh(...diff.split(' '), '--stat').stdout, /src\/new\.js/, 'the reviewer sees new files too');
+  const [, diff] = look.reason.match(/look ([0-9a-f]{40} [0-9a-f]{40})/);
+  assert.match(r.sh('diff', ...diff.split(' '), '--stat').stdout, /src\/new\.js/, 'the reviewer sees new files too');
   assert.match(look.reason, /one look is enough/, 'a small change gets no look at the fixes');
   r.write('src/new.js', r.lines(130));
   assert.deepStrictEqual(r.stop('l'), {}, 'fixing its findings does not start another');
@@ -405,13 +406,51 @@ test('second look: leaves the index alone and never stores files that are not so
   r.write('notes.env', 'hunter2value=1');
   r.write('settings.json', '{"key": "hunter2value"}');
   const before = r.sh('status', '--porcelain').stdout;
-  const [, diff] = r.stop('i').reason.match(/git (diff [0-9a-f]{40} [0-9a-f]{40})/);
+  const [, diff] = r.stop('i').reason.match(/look ([0-9a-f]{40} [0-9a-f]{40})/);
   assert.strictEqual(r.sh('status', '--porcelain').stdout, before);
-  assert.doesNotMatch(r.sh(...diff.split(' ')).stdout, /hunter2value/);
-  assert.match(r.sh(...diff.split(' '), '--stat').stdout, /gone\.js/);
+  assert.doesNotMatch(r.sh('diff', ...diff.split(' ')).stdout, /hunter2value/);
+  assert.match(r.sh('diff', ...diff.split(' '), '--stat').stdout, /gone\.js/);
   const stored = r.sh('cat-file', '--batch-all-objects', '--batch').stdout;
   assert.match(stored, /const v59/);
   assert.doesNotMatch(stored, /hunter2value/);
+});
+
+function fakeReviewer(name, code) {
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'arche-bin-'));
+  fs.writeFileSync(path.join(bin, `${name}.js`), code);
+  fs.writeFileSync(path.join(bin, name), `#!/bin/sh\nexec node "$(dirname "$0")/${name}.js" "$@"\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, `${name}.cmd`), `@node "%~dp0${name}.js" %*\r\n`);
+  const key = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH');
+  return { [key]: `${bin}${path.delimiter}${process.env[key]}` };
+}
+
+test('look: Codex reviews Claude and Claude reviews Codex, else a fresh agent and the user is told', () => {
+  const answer = "const task = require('fs').readFileSync(0, 'utf8'); console.log(JSON.stringify({ args: process.argv.slice(2).join(' '), reviewer: process.env.ARCHE_REVIEWER, task }));";
+  const tree = 'a'.repeat(40);
+  for (const [platform, other, model] of [['claude', 'codex', /gpt-6\.2-sol --effort medium/], ['codex', 'claude', /claude-opus-5-5 --effort medium/]]) {
+    const r = repo(platform);
+    const { out } = r.run(['look', tree, tree], 'Add the export', fakeReviewer(other, answer));
+    const seen = JSON.parse(out.slice(out.indexOf('{')));
+    assert.match(seen.args, model);
+    assert.strictEqual(seen.reviewer, '1');
+    assert.match(seen.task, /Add the export/);
+    assert.match(seen.task, /write a small test/);
+    const fixes = r.run(['look', tree, tree, '--fixes'], 'Fixed the lock', fakeReviewer(other, answer)).out;
+    assert.match(fixes, /Only try to break the fixes/);
+    const limited = r.run(['look', tree, tree], 'Add the export', fakeReviewer(other, "console.error('usage limit'); process.exit(1)")).out;
+    assert.match(limited, /could not review this \(usage limit\).*fresh.*tell the user/s);
+    assert.match(limited, /Add the export/);
+  }
+  const r = repo();
+  assert.strictEqual(r.run(['look', tree, tree], 'x', { ARCHE_REVIEWER: '1' }).code, 1, 'a reviewer starts no review');
+  assert.strictEqual(r.run(['look', tree, '$(id)'], 'x').code, 1);
+});
+
+test('second look: a reviewer session is never asked for one', () => {
+  const r = reviewRepo();
+  r.start('v');
+  r.write('src/new.js', r.lines(300));
+  assert.deepStrictEqual(r.run(['hook', 'stop'], { session_id: 'v' }, { ARCHE_REVIEWER: '1' }).json(), {});
 });
 
 test('second look: work from before the session does not count, and it can be turned off', () => {

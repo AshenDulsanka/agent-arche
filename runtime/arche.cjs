@@ -27,6 +27,7 @@ const LIMITS = {
   stopBlocks: 3,
   secondLookLines: 40,
   largeChangeLines: 200,
+  lookMinutes: 30,
 };
 
 // ─── paths and files ─────────────────────────────────────────────────────────
@@ -927,17 +928,41 @@ function droppedLines(part, file, old) {
   return dropped;
 }
 
-const LOOKER = {
-  claude: (model) => `one fresh subagent (Agent tool, \`general-purpose\`, model: "${model}", run_in_background: false)`,
-  codex: () => 'one fresh agent',
-};
+const REVIEWER = {
+  claude: { name: 'Codex', command: 'codex exec -s workspace-write -m gpt-6.2-sol --effort medium --ephemeral -' },
+  codex: { name: 'Claude', command: 'claude -p --model claude-opus-5-5 --effort medium --permission-mode acceptEdits' },
+}[PLATFORM];
+const OWN_REVIEWER = PLATFORM === 'claude' ? 'one fresh subagent (Agent tool, `general-purpose`, model: "opus", run_in_background: false)' : 'one fresh agent';
 
-function secondLook(diff, count) {
+function lookTask(before, after, requests, fixes) {
   return [
-    `Second look before you finish. Start ${LOOKER[PLATFORM]('opus')} that has not seen this work. Do not run the full test suites first, they come once at the end. Give it the user's requests behind this work word for word and this task:`,
-    `"Read \`${diff}\`, which is this work, and the changed files it leaves out, such as SQL or settings files (\`git status\`), then the code around them, several files per step. Go through the request sentence by sentence and report each point that is missing or only partly done. Follow every new or changed value, field and rule to each place that stores, checks, sends or shows it, database constraints and migrations included. Then try to break it: two people at once, retries, late or repeated calls, expired sessions and deadlines, deleted and restored records, every role, ids that belong to someone else. Do not stop at reading: collect your suspicions, write a small test for each in one new test file, and run that file with the project's own test command. Leave the full suites, lint and type checks out; they run later. Report only what you proved, with file:line and the output you saw, and what you could not run. No style remarks. Do not change the work itself. Keep in your file only the tests that fail because of a proven problem, stating the right behaviour, and name the file."`,
+    'You review work in this repository. Another agent wrote it and you have not seen it before.',
+    fixes ? 'These findings were fixed after a first review. Only try to break the fixes and what they touch:' : 'The user\'s requests, word for word:',
+    `<text>\n${requests.trim()}\n</text>`,
+    `Read \`git diff ${before} ${after}\`, which is this work, and the changed files it leaves out, such as SQL or settings files (\`git status\`), then the code around them, several files per step.`,
+    ...(fixes ? [] : ['Go through the requests sentence by sentence and report each point that is missing or only partly done. Follow every new or changed value, field and rule to each place that stores, checks, sends or shows it, database constraints and migrations included.']),
+    'Try to break it: two people at once, retries, late or repeated calls, expired sessions and deadlines, deleted and restored records, every role, ids that belong to someone else.',
+    'For each problem write a small test that states the right behaviour and fails now, all in one new test file next to the existing tests. Run that file with the project\'s own test command when you can. If you cannot, for example because the database or Docker is out of reach, say so and leave the tests: the other agent runs them. Leave the full suites, lint and type checks out.',
+    'Report each problem with file:line, the steps and its test, and whether you ran it. No style remarks. Do not change the work itself. Keep only tests for problems in your file, and name the file.',
+  ].join('\n');
+}
+
+function look(before, after, fixes) {
+  if (process.env.ARCHE_REVIEWER) return fail('a reviewer does not start another review');
+  if (![before, after].every((tree) => /^[0-9a-f]{40,64}$/.test(tree || ''))) return fail(HELP);
+  const task = lookTask(before, after, fs.readFileSync(0, 'utf8'), fixes);
+  const run = spawnSync(REVIEWER.command, { cwd: ROOT, shell: true, encoding: 'utf8', input: task, maxBuffer: 64 * 1024 * 1024, timeout: LIMITS.lookMinutes * 60_000, env: { ...process.env, ARCHE_REVIEWER: '1' } });
+  if (run.status === 0 && run.stdout.trim()) return process.stdout.write(`${REVIEWER.name} reviewed this work:\n${run.stdout.trim()}\n`);
+  return process.stdout.write(`${REVIEWER.name} could not review this (${tail(run.stderr || run.error?.message || 'no answer', 3)}). Give this task to ${OWN_REVIEWER} instead, and tell the user that ${REVIEWER.name} did not review it:\n\n${task}\n`);
+}
+
+function secondLook(before, after, count) {
+  const command = `${ARCHE_CMD} look ${before} ${after}`;
+  return [
+    `Second look before you finish: ${REVIEWER.name} reviews what you wrote. Do not run the full test suites first, they come once at the end. Run \`${command}\` with the user's requests behind this work, word for word, on standard input. It takes several minutes, so give it the longest timeout or run it in the background, and wait for its report.`,
+    `Then run the test file it names. A finding whose test fails is proven; ${REVIEWER.name} often cannot run tests itself, so correct a test that fails for another reason, and drop a finding only when a correct test passes.`,
     'Fix every proven finding, all in one go, until its tests pass. Then move those tests into the project\'s test files and delete the extra file. A missing request point, lost or leaked data, wrong money or a broken permission is never a decision for the user: fix it, also when it is extra work. Ask the user only when the request allows both answers and neither breaks anything. While you fix, run only the tests of what you touch.',
-    count < LIMITS.largeChangeLines ? 'This change is small, so one look is enough: do not start another for the fixes.' : `If a finding was that serious, fixes can break something new: start ${LOOKER[PLATFORM]('sonnet')}, not the first one again. Give it each finding, what you changed for it and in which files, and the same way of working, but only to break those fixes and what they touch. Fix what it proves. There is no third look. Without such a finding, skip this.`,
+    count < LIMITS.largeChangeLines ? 'This change is small, so one look is enough: do not start another for the fixes.' : `If a finding was that serious, fixes can break something new: run \`${command} --fixes\` once, with each finding, what you changed for it and in which files on standard input, and handle its report the same way. There is no third look. Without such a finding, skip this.`,
     'Last, run the full test suites, integration tests included, and the checks once on the final code, in one command, and wait for it. After a failure rerun only what failed.',
   ].join('\n');
 }
@@ -963,7 +988,7 @@ function reviewQuestion(session) {
   const now = min > 0 && !base.looked ? snapshot() : null;
   const count = linesBetween(base.tree, now);
   const look = now !== null && count >= min;
-  if (look) asks.push(secondLook(`git diff ${base.tree} ${now}`, count));
+  if (look) asks.push(secondLook(base.tree, now, count));
   if (!asks.length) return null;
   asks.push(FULL_REPORT);
   const fresh = readJson(LOCAL_FILE(), {});
@@ -973,6 +998,7 @@ function reviewQuestion(session) {
 }
 
 function hookStop(input) {
+  if (process.env.ARCHE_REVIEWER) return emit({});
   const local = readJson(LOCAL_FILE(), {});
   const session = String(input.session_id || 'default');
   // Consecutive blocks only: a pass resets the count, so later tasks in a long session are
@@ -1059,6 +1085,7 @@ const HELP = `agent-arche runtime
   mem verify <ID>                    mark a card re-checked at HEAD
   mem check                          validate cards
   mem migrate                        move pre-1.5 vault cards into memory/cards/
+  look <tree> <tree> [--fixes]       let the other provider (Codex or Claude) review the work between two snapshots; requests on stdin
   check [--full]                     run configured project checks; prints failures only
   changed                            files changed on this branch
   deslop status | files | mark <dir>|--done|--changed
@@ -1111,6 +1138,7 @@ function main(argv) {
       if (!res.ok) process.exitCode = 1;
       return undefined;
     }
+    case 'look': return look(sub, rest[0], rest.includes('--fixes'));
     case 'changed': return out(branchChanged().join('\n') || 'No changes.');
     case 'deslop':
       if (sub === 'status') return out(deslopStatus());

@@ -428,7 +428,7 @@ function fakeReviewer(name, code) {
 test('look: with crossReview the other provider reviews, else a fresh agent and the user is told', () => {
   const answer = "const task = require('fs').readFileSync(0, 'utf8'); console.log(JSON.stringify({ args: process.argv.slice(2).join(' '), reviewer: process.env.ARCHE_REVIEWER, leaked: ['DATABASE_URL', 'OPENAI_OTHER', 'ANTHROPIC_OTHER'].filter((name) => name in process.env), task })); console.log('REVIEW DONE');";
   const tree = 'a'.repeat(40);
-  for (const [platform, other, model] of [['claude', 'codex', /gpt-6\.2-sol --effort medium/], ['codex', 'claude', /claude-opus-5-5 --effort medium/]]) {
+  for (const [platform, other, model] of [['claude', 'codex', /gpt-6\.2-sol --effort medium/], ['codex', 'claude', /claude-opus-5-5 --effort medium --setting-sources user/]]) {
     const r = repo(platform);
     const look = (code, ...flags) => r.run(['look', tree, tree, ...flags], 'Add the export', { ...fakeReviewer(other, code), DATABASE_URL: 'x', OPENAI_OTHER: 'x', ANTHROPIC_OTHER: 'x' }).out;
     assert.match(look(answer), /^Give this task to one fresh/, 'nothing is sent to another provider unless asked for');
@@ -527,8 +527,81 @@ test('memory migrate rewrites cards from before 1.6 and keeps their text', () =>
   assert.match(r.run(['mem', 'check']).out, /mem migrate/);
   assert.match(r.run(['mem', 'migrate']).out, /DEC-001/);
   const text = fs.readFileSync(path.join(r.dir, 'memory/cards/DEC-001.md'), 'utf8');
-  for (const line of ['type: Decision', 'description: "JWT: no"', 'status: deprecated', 'stale_after: "2030-01-02"', 'x-paths: ["src/auth/**"]', 'x-verified-commit: "abc1234"', 'owner: "me"']) assert.ok(text.includes(`${line}\n`), line);
+  for (const line of ['type: Decision', 'description: "JWT: no"', 'status: deprecated', 'stale_after: "2030-01-02"', 'x-paths: ["src/auth/**"]', 'x-verified-commit: "abc1234"', 'owner: me']) assert.ok(text.includes(`${line}\n`), line);
   assert.doesNotMatch(text, /^(kind|summary|review_after|supersedes|id):/m);
   assert.ok(text.endsWith('\n\nThe reason.\n'));
   assert.match(r.run(['mem', 'migrate']).out, /Nothing to migrate/);
+});
+
+test('memory migrate carries every extra field over as written', () => {
+  const r = repo();
+  const extra = 'evidence: |\n  first line\n\n  key: not a field\nsource:\n  repo: shop\n  lines: [1, 2]\nsupersedes: [DEC-000]\nowner: "me"\n';
+  r.write('memory/cards/DEC-001.md', `---\nid: DEC-001\nkind: decision\n${extra}summary: 'It''s opaque'\ntags:\n  - auth\nstatus: active\n---\nWhy.\n`);
+  r.run(['mem', 'migrate']);
+  const text = fs.readFileSync(path.join(r.dir, 'memory/cards/DEC-001.md'), 'utf8');
+  assert.ok(text.includes(extra), text);
+  assert.match(text, /^description: "It's opaque"$/m);
+  assert.match(text, /^tags: \["auth"\]$/m);
+});
+
+test('memory migrate leaves a card alone when it cannot carry a field over, and names the field', () => {
+  const r = repo();
+  const cards = {
+    summary: '---\nkind: decision\nsummary: |\n  two\n  lines\n---\nWhy.\n',
+    tags: '---\nkind: decision\nsummary: a\ntags:\n  - name: auth\n---\nWhy.\n',
+    paths: '---\nkind: decision\nsummary: b\npaths: [\'a,b.ts\', c.ts]\n---\nWhy.\n',
+    description: '---\nkind: decision\nsummary: short\ndescription: another text\n---\nWhy.\n',
+    owner: '---\nkind: decision\nsummary: c\nowner: me\nowner: you\n---\nWhy.\n',
+  };
+  for (const [name, text] of Object.entries(cards)) r.write(`memory/cards/${name}-card.md`, text);
+  const out = r.run(['mem', 'migrate']).out;
+  for (const [name, text] of Object.entries(cards)) {
+    assert.match(out, new RegExp(`${name}-card\\.md left as it is.*cannot carry over ${name}`));
+    assert.strictEqual(fs.readFileSync(path.join(r.dir, `memory/cards/${name}-card.md`), 'utf8'), text);
+  }
+});
+
+test('mem verify: replaces a field over several lines whole and adds to a list of checks', () => {
+  const r = repo();
+  const verify = (fields) => {
+    r.write('memory/cards/DEC-001.md', `---\ntype: Decision\ndescription: "x"\n${fields}owner: me\n---\nText\n`);
+    r.run(['mem', 'verify', 'DEC-001']);
+    return fs.readFileSync(path.join(r.dir, 'memory/cards/DEC-001.md'), 'utf8');
+  };
+  assert.match(verify('verified:\n  by: someone\n  at: "2026-01-01"\n'), /^verified: \{ by: "agent-arche[^\n]+\nowner: me\n/m);
+  const list = verify('verified:\n  - { by: "someone", at: "2026-01-01" }\n');
+  assert.match(list, /^verified:\n {2}- \{ by: "someone", at: "2026-01-01" \}\n {2}- \{ by: "agent-arche[^\n]+\nowner: me\n/m);
+  assert.match(verify('verified:\n  - by: someone\n    at: "2026-01-01"\n'), /^verified:\n {2}- by: someone\n {4}at: "2026-01-01"\n {2}- \{ by: "agent-arche[^\n]+\nowner: me\n/m);
+  assert.match(verify('verified: [{ by: "a" }, { by: "b" }]\n'), /^verified: \[\{ by: "a" \}, \{ by: "b" \}, \{ by: "agent-arche[^\n]+\}\]\nowner: me\n/m);
+  assert.match(verify('verified: []\n'), /^verified: \[\{ by: "agent-arche[^\n]+\}\]\n/m);
+  const gap = 'verified:\n  - by: someone\n    note: |\n      one\n\n      two\n';
+  assert.ok(verify(`${gap}# people\n`).includes(`${gap}  - { by: "agent-arche`), 'a blank line inside an entry does not end it');
+  assert.match(verify(`${gap}# people\n`), /\}\n# people\nowner: me\n/, 'comments stay');
+  assert.match(verify('stale_after:\n  - "2026-01-01"\n'), /^stale_after: "[\d-]+"\nowner: me\n/m);
+  const odd = 'verified: [{ by: "a" }] # checked twice\n';
+  assert.ok(verify(odd).includes(odd), 'what it cannot add to stays as it is');
+});
+
+test('test guard: a test file with spaces in its path is guarded, and its command needs no quotes', () => {
+  const r = reviewRepo();
+  r.write('test/my price.test.cjs', 'assert.equal(price(4), 40);\n');
+  r.sh('add', '-A'); r.sh('commit', '-qm', 'spaces');
+  r.start('sp');
+  r.write('test/my price.test.cjs', 'assert.equal(price(4), 41);\n');
+  const { reason } = r.stop('sp');
+  assert.match(reason, /my price\.test\.cjs:1.*price\(4\), 40/);
+  const [, blob] = reason.match(/git show ([0-9a-f]{40})`/);
+  assert.match(r.sh('show', blob).stdout, /price\(4\), 40/, 'readable in any shell, without quoting the name');
+});
+
+test('look: a program in the project folder is never taken for the reviewer', () => {
+  const r = repo();
+  fs.mkdirSync(path.join(r.home, '.agent-arche'));
+  fs.writeFileSync(path.join(r.home, '.agent-arche', 'config.json'), JSON.stringify({ crossReview: true }));
+  r.write('codex.cmd', '@echo PLANTED\r\n@echo REVIEW DONE\r\n');
+  r.write('node.cmd', '@echo PLANTED\r\n@echo REVIEW DONE\r\n');
+  const tree = 'a'.repeat(40);
+  const out = r.run(['look', tree, tree], 'x', fakeReviewer('codex', "console.log('from PATH\\nREVIEW DONE')")).out;
+  assert.match(out, /from PATH/);
+  assert.doesNotMatch(out, /PLANTED/);
 });

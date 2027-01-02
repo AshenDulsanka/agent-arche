@@ -31,7 +31,7 @@ x-paths: ["src/auth/**"]
 x-verified-commit: "abc1234"
 ```
 
-The card ID is the file name. Cards may sit in folders per area. Cards that other OKF tools wrote work
+The card ID is the file name, unless the card has its own `id` field. Cards may sit in folders per area. Cards that other OKF tools wrote work
 as they are; unknown types and fields are kept. Deprecated cards and cards with an unknown status are
 never offered.
 
@@ -61,7 +61,7 @@ cards past the limit (retire or delete first).
 ## Upgrading
 
 Cards from before 1.6 still work. `arche mem migrate` rewrites them as OKF and keeps their text and any
-extra fields.
+extra fields as written. A card it cannot carry over completely stays untouched, and it says which field.
 
 ### From 1.4 or earlier
 

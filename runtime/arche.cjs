@@ -14,6 +14,10 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawnSync } = require('child_process');
 
+const OWN_FOLDER_RULE = 'NoDefaultCurrentDirectoryInExePath';
+const ownFolderRule = process.env[OWN_FOLDER_RULE];
+process.env[OWN_FOLDER_RULE] = '1';
+
 const PLATFORM = __dirname.split(/[\\/]/).includes('.codex') ? 'codex' : 'claude';
 const LIMITS = {
   manifestChars: 1200,
@@ -135,7 +139,7 @@ function branchChanged() {
 function parseScalar(text) {
   const v = text.trim();
   if (/^".*"$/.test(v)) { try { return JSON.parse(v); } catch { return v.slice(1, -1); } }
-  return v.replace(/^'(.*)'$/, '$1');
+  return /^'.*'$/.test(v) ? v.slice(1, -1).replaceAll("''", "'") : v;
 }
 
 function parseList(text) {
@@ -344,11 +348,24 @@ function memAdd(kind, summary, opts) {
   return `${id} created at memory/cards/${id}.md. Replace the body with the evidence.`;
 }
 
+function appended(field, value) {
+  const item = /^[^\n]*\n([ \t]*-[ \t]+)/.exec(field);
+  if (item) return `${field.trimEnd()}\n${item[1]}${value}`;
+  const inline = /^([\w-]+:\s*\[)(.*)\]\s*$/s.exec(field);
+  return inline && `${inline[1]}${[inline[2].trimEnd().replace(/,$/, ''), value].filter((part) => part.trim()).join(', ')}]`;
+}
+
 function setFrontmatterField(text, key, value) {
   const end = /\r?\n---(\r?\n|$)/.exec(text).index;
-  const front = text.slice(0, end);
-  const re = new RegExp(`^${key}:.*$`, 'm');
-  return `${re.test(front) ? front.replace(re, () => `${key}: ${value}`) : `${front}\n${key}: ${value}`}${text.slice(end)}`;
+  const eol = text.slice(0, end).includes('\r\n') ? '\r\n' : '\n';
+  const fields = frontmatterFields(text);
+  const field = fields.find((f) => f.key === key);
+  const old = field ? field.lines : [];
+  const last = old.findLastIndex((line) => line.trim() && !line.startsWith('#')) + 1;
+  const next = (field && key === 'verified' && appended(old.slice(0, last).join('\n'), value)) || `${key}: ${value}`;
+  if (field) field.lines = [...next.split('\n'), ...old.slice(last)];
+  else fields.push({ key, lines: [next] });
+  return `${['---', ...fields.flatMap((f) => f.lines)].join(eol)}${text.slice(end)}`;
 }
 
 function memVerify(id) {
@@ -356,6 +373,8 @@ function memVerify(id) {
   if (!card) return fail(`no card ${id}`);
   if (card.old) return fail(`${card.file} uses the old card format; run mem migrate first`);
   if (!/^---\r?\n[\s\S]*?\r?\n---(\r?\n|$)/.test(card.raw)) return fail(`${card.file} has no frontmatter; add it first`);
+  const verified = frontmatterFields(card.raw).find((field) => field.key === 'verified');
+  if (verified && /^verified:\s*(\[(?!.*\]\s*$)|[&*!|>#])/s.test(verified.lines.join('\n'))) return fail(`${card.file}: cannot add to its verified field; rewrite that field by hand first`);
   let text = setFrontmatterField(card.raw, 'x-verified-commit', `"${git(['rev-parse', '--short', 'HEAD']) || ''}"`);
   text = setFrontmatterField(text, 'stale_after', `"${isoDate(LIMITS.reviewDays)}"`);
   text = setFrontmatterField(text, 'verified', actorEvent());
@@ -416,13 +435,45 @@ function memCheck() {
   return { errors, warnings };
 }
 
+function frontmatterFields(text) {
+  const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)[1];
+  const fields = [];
+  for (const line of front.split(/\r?\n/)) {
+    const key = (/^([A-Za-z_][\w-]*):/.exec(line) || [])[1];
+    if (key || !fields.length) fields.push({ key: key || '', lines: [line] });
+    else fields[fields.length - 1].lines.push(line);
+  }
+  return fields;
+}
+
+const RENAMED = { kind: 'type', summary: 'description', review_after: 'stale_after', verified_commit: 'x-verified-commit', last_verified_commit: 'x-verified-commit', paths: 'x-paths' };
+const LIST_FIELDS = ['tags', 'paths', 'x-paths'];
+
+function isJson(text) {
+  try { JSON.parse(text); return true; } catch { return false; }
+}
+
+function isSimpleField({ key, lines: [first, ...more] }) {
+  const value = first.slice(key.length + 1).trim();
+  const items = more.filter((line) => line.trim());
+  if (items.length) return LIST_FIELDS.includes(key) && !value && items.every((line) => /^\s*-\s+[^\s|>&*!{[]/.test(line) && !/^\s*-\s+[\w-]+:(\s|$)/.test(line));
+  if (/^\[.*'/.test(value) || (/^\[.*"/.test(value) && !isJson(value))) return false;
+  return !/^[|>&*!{]/.test(value) && (LIST_FIELDS.includes(key) || !value.startsWith('['));
+}
+
 // Rewrites a card from before 1.6 as an OKF concept. Fields we do not know are kept.
 function toOkf(card) {
   const { data, body } = parseFrontmatter(card.raw);
   const type = String(data.kind || 'note');
-  const known = new Set([...OLD_FIELDS, 'id', 'status', 'tags', 'supersedes']);
-  const rest = Object.entries(data).filter(([k, v]) => !known.has(k) && v !== '');
-  return [
+  const written = new Set([...OLD_FIELDS, ...Object.values(RENAMED), 'status', 'tags', ...(/^[\w.-]+$/.test(card.id) ? ['id'] : [])]);
+  const fields = frontmatterFields(card.raw);
+  const names = fields.filter(({ key }) => written.has(key)).map(({ key }) => RENAMED[key] || key);
+  const unclear = fields.filter(({ key }, i) => !key || fields.findIndex((f) => f.key === key) !== i || (written.has(key) && !isSimpleField(fields[i])))
+    .map(({ key }) => key || 'the first line');
+  const twice = names.filter((name, i) => names.indexOf(name) !== i);
+  if (unclear.length || twice.length) return { problem: [...new Set([...unclear, ...twice])].join(', ') };
+  const rest = fields.filter(({ key, lines: text }) => !written.has(key) && !(key === 'supersedes' && /^supersedes:\s*(\[\s*\])?\s*$/.test(text.join(''))));
+  const text = [
     '---',
     `type: ${type[0].toUpperCase()}${type.slice(1)}`,
     `description: ${JSON.stringify(card.summary)}`,
@@ -431,9 +482,10 @@ function toOkf(card) {
     ...(card.reviewAfter ? [`stale_after: "${card.reviewAfter}"`] : []),
     `x-paths: ${yamlList(card.paths)}`,
     ...(card.verified ? [`x-verified-commit: "${card.verified}"`] : []),
-    ...rest.map(([k, v]) => `${k}: ${Array.isArray(v) ? yamlList(v) : JSON.stringify(v)}`),
+    ...rest.flatMap((field) => field.lines),
     '---',
   ].join('\n') + `\n${body}`;
+  return { text };
 }
 
 // Moves cards out of the pre-1.5 vault folders and rewrites old cards as OKF.
@@ -451,9 +503,11 @@ function memMigrate() {
     }
   }
   for (const card of loadCards().filter((c) => c.old)) {
+    const { text, problem } = toOkf(card);
+    if (problem) { done.push(`${card.file} left as it is, rewrite it by hand: cannot carry over ${problem}`); continue; }
     const renamed = card.id === path.basename(card.file, '.md') || !/^[\w.-]+$/.test(card.id) ? card.file : path.posix.join(path.posix.dirname(card.file), `${card.id}.md`);
     if (renamed !== card.file && fs.existsSync(p(renamed))) { done.push(`${card.file} skipped: ${renamed} exists`); continue; }
-    fs.writeFileSync(p(card.file), toOkf(card));
+    fs.writeFileSync(p(card.file), text);
     if (renamed !== card.file) fs.renameSync(p(card.file), p(renamed));
     done.push(`${renamed} rewritten as OKF`);
   }
@@ -490,8 +544,9 @@ function trackedChanges() {
   return out === null ? null : lines(out);
 }
 
-function runShell(command, env = {}) {
-  const res = spawnSync(command, { cwd: ROOT, shell: true, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...env } });
+function runShell(command) {
+  const env = { ...process.env, [OWN_FOLDER_RULE]: ownFolderRule };
+  const res = spawnSync(command, { cwd: ROOT, shell: true, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env });
   return { ok: res.status === 0, output: `${res.stdout || ''}\n${res.stderr || ''}` };
 }
 
@@ -866,6 +921,7 @@ function hookPostEdit(input) {
 // ─── review before finishing ─────────────────────────────────────────────────
 
 const TEST_FILE = /(?:(?:^|\/)(?:tests?|__tests__|specs?)\/.*|[._-](?:test|spec|integration|e2e)|(?:^|\/)test_[^/]*)\.(?:ts|tsx|js|jsx|cjs|mjs|py|go|rs|rb|java|kt|swift|cs|php|vue|svelte)$/i;
+const shellSafe = (object) => (/^[\w./:@+-]+$/.test(object) ? object : git(['rev-parse', object]));
 const NOT_A_CHECK = /^(?:$|[{}()[\];,]+$|\/\/|\/?\*|#|import\b|from\b|(?:const|let|var)\b.*\brequire\()/;
 
 // Source lines added or removed since a commit, with new files counted in full.
@@ -902,7 +958,7 @@ function savedVersions(files) {
 function droppedChecks(base) {
   const diff = git(['-c', 'core.quotePath=false', 'diff', '--unified=0', '--no-color', '--no-ext-diff', '--no-renames', base.head]) || '';
   const dropped = diff.split(/^diff --git /m).slice(1).flatMap((part) => {
-    const file = (/^--- a\/(.+)$/m.exec(part) || [])[1];
+    const file = (/^--- a\/(.+?)\t?$/m.exec(part) || [])[1];
     return file && TEST_FILE.test(file) && !(file in base.dirtyTests) ? droppedLines(part, file, `${base.head}:${file}`) : [];
   });
   for (const [file, blob] of Object.entries(base.dirtyTests)) {
@@ -932,7 +988,7 @@ function droppedLines(part, file, old) {
 
 const REVIEWER = {
   claude: { name: 'Codex', command: 'codex exec -s workspace-write -m gpt-6.2-sol --effort medium --ephemeral -', env: /^(CODEX_HOME|CODEX_API_KEY|OPENAI_API_KEY|OPENAI_BASE_URL)$/i },
-  codex: { name: 'Claude', command: 'claude -p --model claude-opus-5-5 --effort medium --permission-mode acceptEdits', env: /^(ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|ANTHROPIC_BASE_URL|CLAUDE_CONFIG_DIR|CLAUDE_CODE_GIT_BASH_PATH|CLAUDE_CODE_OAUTH_TOKEN)$/i },
+  codex: { name: 'Claude', command: 'claude -p --model claude-opus-5-5 --effort medium --setting-sources user --permission-mode acceptEdits', env: /^(ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|ANTHROPIC_BASE_URL|CLAUDE_CONFIG_DIR|CLAUDE_CODE_GIT_BASH_PATH|CLAUDE_CODE_OAUTH_TOKEN)$/i },
 }[PLATFORM];
 const SYSTEM_ENV = /^(PATH|PATHEXT|HOME|HOMEDRIVE|HOMEPATH|USER|USERNAME|USERPROFILE|APPDATA|LOCALAPPDATA|PROGRAMDATA|PROGRAMFILES.*|SYSTEMROOT|SYSTEMDRIVE|WINDIR|COMSPEC|OS|PROCESSOR_ARCHITECTURE|NUMBER_OF_PROCESSORS|SHELL|TERM|LANG|LC_.*|TZ|TEMP|TMP|TMPDIR|XDG_.*|HTTPS?_PROXY|NO_PROXY|NODE_EXTRA_CA_CERTS|SSL_CERT_FILE)$/i;
 const REVIEW_DONE = 'REVIEW DONE';
@@ -960,7 +1016,7 @@ function look(before, after, fixes) {
   const task = fixes ? lookTask(after, fixed, fs.readFileSync(0, 'utf8'), true) : lookTask(before, after, fs.readFileSync(0, 'utf8'), false);
   if (!config().crossReview) return process.stdout.write(`Give this task to ${OWN_REVIEWER}:\n\n${task}\n`);
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => SYSTEM_ENV.test(name) || REVIEWER.env.test(name)));
-  const run = spawnSync(REVIEWER.command, { cwd: ROOT, shell: true, encoding: 'utf8', input: task, maxBuffer: 64 * 1024 * 1024, timeout: LIMITS.lookMinutes * 60_000, env: { ...env, ARCHE_REVIEWER: '1' } });
+  const run = spawnSync(REVIEWER.command, { cwd: ROOT, shell: true, encoding: 'utf8', input: task, maxBuffer: 64 * 1024 * 1024, timeout: LIMITS.lookMinutes * 60_000, env: { ...env, ARCHE_REVIEWER: '1', [OWN_FOLDER_RULE]: '1' } });
   const report = (run.stdout || '').trim();
   if (run.status === 0 && lines(report).some((line) => line.trim() === REVIEW_DONE)) return process.stdout.write(`${REVIEWER.name} reviewed this work:\n${report}\n`);
   return process.stdout.write(`${REVIEWER.name} could not review this (${tail(run.status === 0 ? report || 'no answer' : run.stderr || run.error?.message || 'no answer', 3)}). Give this task to ${OWN_REVIEWER} instead, and tell the user that ${REVIEWER.name} did not review it:\n\n${task}\n`);
@@ -991,7 +1047,7 @@ function reviewQuestion(session) {
       'These checks were in existing tests before your change and are gone or different now:',
       ...dropped.slice(0, 12).map((d) => `- ${d.text}`),
       ...(dropped.length > 12 ? [`- … ${dropped.length - 12} more`] : []),
-      `An existing test states behaviour someone relies on, and its setup counts too: a stub or argument it now needs means the code depends on something it did not before. For each file, run the old version (for example \`git show ${dropped[0].old}\`) against your code and read why it fails. Keep your edit only where the user's request names that change, and tell the user. Everywhere else, put the old lines back unchanged and fix the code until they pass.`,
+      `An existing test states behaviour someone relies on, and its setup counts too: a stub or argument it now needs means the code depends on something it did not before. For each file, run the old version (for example \`git show ${shellSafe(dropped[0].old)}\`) against your code and read why it fails. Keep your edit only where the user's request names that change, and tell the user. Everywhere else, put the old lines back unchanged and fix the code until they pass.`,
     ].join('\n'));
   }
   const min = config().secondLookLines;
@@ -1094,8 +1150,8 @@ const HELP = `agent-arche runtime
   mem add <kind> "<summary>" [--paths globs] [--tags t] [--force]
   mem verify <ID>                    mark a card re-checked at HEAD
   mem check                          validate cards
-  mem migrate                        move pre-1.5 vault cards into memory/cards/
-  look <tree> <tree> [--fixes]       let the other provider (Codex or Claude) review the work between two snapshots; requests on stdin
+  mem migrate                        move pre-1.5 vault cards into memory/cards/ and rewrite old cards as OKF
+  look <tree> <tree> [--fixes]       review the work between two snapshots, requests on stdin: prints the task for a fresh agent, or with crossReview on lets the other provider (Codex or Claude) do it
   check [--full]                     run configured project checks; prints failures only
   changed                            files changed on this branch
   deslop status | files | mark <dir>|--done|--changed

@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { findCandidates, formatReport, removeManagedBlock, type Result, writeInside } from "../bin/lib/bench.js";
+import { dropOutsideLinks, findCandidates, formatReport, removeManagedBlock, type Result, writeInside } from "../bin/lib/bench.js";
 
 const CLI = path.join(import.meta.dirname, "..", "bin", "cli.ts");
 const TSX = path.join(import.meta.dirname, "..", "node_modules", "tsx", "dist", "cli.mjs");
@@ -196,6 +196,34 @@ test("files are never written through a link that leaves the working copy", () =
   assert.throws(() => writeInside(path.join(replacedRoot, "copy"), "new.txt", "changed"), /link/);
   assert.ok(!fs.existsSync(path.join(outside, "copy", "new.txt")));
   assert.strictEqual(fs.readFileSync(path.join(outside, "keep.txt"), "utf8"), "mine");
+});
+
+test("the installer's own folders are dropped when they link out of the copy", () => {
+  const [folder, outside] = ["copy-", "out-"].map((name) => fs.mkdtempSync(path.join(os.tmpdir(), name)));
+  fs.writeFileSync(path.join(outside, "keep"), "mine");
+  fs.symlinkSync(outside, path.join(folder, ".agent-arche"), "junction");
+  fs.symlinkSync(path.join(outside, "missing"), path.join(folder, "memory"), "junction");
+  dropOutsideLinks(folder);
+  assert.deepStrictEqual(fs.readdirSync(folder), []);
+  assert.deepStrictEqual(fs.readdirSync(outside), ["keep"]);
+
+  fs.mkdirSync(path.join(folder, ".agent-arche"));
+  fs.writeFileSync(path.join(folder, ".agent-arche", "config.json"), "{}");
+  fs.symlinkSync(path.join(outside, "keep"), path.join(folder, ".agent-arche", ".gitignore"));
+  dropOutsideLinks(folder);
+  assert.deepStrictEqual(fs.readdirSync(path.join(folder, ".agent-arche")), ["config.json"]);
+
+  fs.mkdirSync(path.join(folder, "memory", "cards"), { recursive: true });
+  fs.writeFileSync(path.join(folder, "memory", "cards", "a.md"), "card");
+  fs.symlinkSync(path.join(outside, "keep"), path.join(folder, "memory", "manifest.md"));
+  fs.symlinkSync(path.join(outside, "keep"), path.join(folder, "memory", "cards", "b.md"));
+  fs.symlinkSync("a.md", path.join(folder, "memory", "cards", "c.md"));
+  fs.mkdirSync(path.join(folder, "notes"));
+  fs.symlinkSync(path.join(outside, "keep"), path.join(folder, "notes", "manifest.md"));
+  fs.symlinkSync(path.join(folder, "notes"), path.join(folder, "memory", "more"), "junction");
+  dropOutsideLinks(folder);
+  assert.deepStrictEqual(fs.readdirSync(path.join(folder, "memory")), ["cards"]);
+  assert.deepStrictEqual(fs.readdirSync(path.join(folder, "memory", "cards")).sort(), ["a.md", "c.md"]);
 });
 
 test("instruction files that link out of the copy are dropped, links inside it are kept", () => {

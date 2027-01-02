@@ -214,7 +214,7 @@ test('home repo: every push in a command has to pass the gate of its own project
   project.write('.agent-arche/config.json', JSON.stringify({ checks: { full: 'node -e ""' } }));
   project.commit();
   const pushes = [project, other].map(({ dir }) => `git -C "${slashes(dir)}" push origin main`);
-  for (const command of [pushes.join(' && '), pushes.reverse().join('; ')]) {
+  for (const command of [`git --no-pager -C "${slashes(project.dir)}" push`, pushes.join(' && '), pushes.reverse().join('; ')]) {
     assert.match(shell(command).hookSpecificOutput.permissionDecisionReason, /has not passed on this commit/, command);
   }
 });
@@ -300,6 +300,8 @@ test('commandEffects: which folders a command writes to and pushes from', () => 
     ['D="B"; cat A/x > "$D/x"', 'b'], ['for d in A B; do touch $d/x; done', 'ab'], ['git -C A fetch', ''], ['git -C A worktree add B', ''],
     ['cat > B/notes.md <<EOF\nrun node A/x.js\nEOF', 'b'], ['python - <<EOF\nopen("A/x", "w")\nEOF', 'a'],
     ['cat A/x $(node B/x)', 'ab'], ['git -C A checkout main', 'a'],
+    ['git -C A diff --output B/x.patch', 'b'], ['git -C A diff --output=B/x.patch', 'b'], ['git -C A archive -o B/x.tar HEAD', 'ab'], ['git -C A format-patch -o"B/out" main', 'ab'],
+    ['uniq A/x B/x', 'ab'], ['uniq A/x', ''],
   ];
   for (const [command, expected, ownToo] of cases) {
     const { writes } = commandEffects(say(command), home);
@@ -308,6 +310,7 @@ test('commandEffects: which folders a command writes to and pushes from', () => 
   }
   const pushes = [
     ['git push', [home]], ['git -C A push origin x', [a]], ['cd A && git push', [a]], ['pushd A; popd; git push', [home]], ['(cd A && make) && git push', [home]],
+    ['git --no-pager push', [home]], ['git --no-pager -C A --bare push', [a]], ['git.exe -C A push', [a]],
     ['git -C A -C push push origin x', [path.join(a, 'push')]], ['git -C "A" -c x=y push; git -C B push', [a, b]], ['for d in A B; do git -C $d push; done', [a, b]],
     ['D="A"; git -C "$D" push', [a]], ['cd B; cd ../a; git push', [a]], ['cd A && git commit -m "git push later"', []],
   ];
@@ -345,21 +348,30 @@ test('home repo: a project folder that hangs cannot hang the hook', () => {
   const slow = path.join(repo.dir, '.agent-arche', 'slow.cjs');
   fs.writeFileSync(slow, `
     const fs = require('fs'); const child = require('child_process');
-    const { existsSync } = fs; const { spawnSync } = child;
-    fs.existsSync = (file) => { if (String(file).startsWith(${JSON.stringify(project.dir)})) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60000); return existsSync(file); };
+    const { spawnSync } = child;
+    for (const name of ['existsSync', 'readFileSync', 'readdirSync', 'statSync']) {
+      const real = fs[name];
+      fs[name] = (file, ...rest) => {
+        if (String(file).startsWith(process.env.SLOW) && !String(file).endsWith('arche.cjs')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60000);
+        return real(file, ...rest);
+      };
+    }
     child.spawnSync = (name, args, options) => spawnSync(name, args, { ...options, ...(args.includes('pre-tool-projects') && { timeout: options.timeout / 13 }) });
   `);
-  const command = (text) => run(['hook', 'pre-tool'], { session_id: 's', cwd: repo.dir, tool_name: 'Bash', tool_input: { command: text } }, repo.dir, { NODE_OPTIONS: `--require "${slashes(slow)}"` }).json();
+  const command = (text, prefix = project.dir) => run(['hook', 'pre-tool'], { session_id: 's', cwd: repo.dir, tool_name: 'Bash', tool_input: { command: text } }, repo.dir, { NODE_OPTIONS: `--require "${slashes(slow)}"`, SLOW: prefix }).json();
   const folder = slashes(project.dir);
   const changed = command(`node "${folder}/build.js"`);
   assert.match(changed.systemMessage, /took too long/);
   assert.strictEqual(changed.hookSpecificOutput.permissionDecision, undefined, 'the command itself may run');
-  assert.match(command(`git -C "${folder}" push`).hookSpecificOutput.permissionDecisionReason, /took too long.*not run/);
+  const stopped = (...args) => assert.match(command(...args).hookSpecificOutput.permissionDecisionReason, /took too long.*not run/);
+  stopped(`git -C "${folder}" push`);
+  stopped('orca send "Lane ready"', repo.dir);
+  assert.deepStrictEqual(command('git status', repo.dir), {});
 });
 
 test('home repo: a folder name with shell characters reaches the command unchanged', { skip: process.platform === 'win32' }, () => {
   const { project, hook, edit } = setup();
-  const odd = `${project.dir}-it's $HOME \`x\``;
+  const odd = `${project.dir}-it's $HOME \`x\` 50%!`;
   fs.renameSync(project.dir, odd);
   edit(path.join(odd, 'src', 'new.js'));
   fs.writeFileSync(path.join(odd, 'src', 'new.js'), code(60));
@@ -367,4 +379,32 @@ test('home repo: a folder name with shell characters reaches the command unchang
   const res = spawnSync('sh', ['-c', command], { input: 'Add it', encoding: 'utf8' });
   assert.strictEqual(res.status, 0, res.stderr);
   assert.ok(res.stdout.includes(odd));
+});
+
+test('reviewBefore: state that is damaged or was never complete does not count as reviewed', () => {
+  const { repo, project, hook, edit, shell } = setup({ reviewBefore: ['Lane ready'] });
+  const reason = () => shell('orca send "Lane ready"').hookSpecificOutput?.permissionDecisionReason;
+  edit(path.join(project.dir, 'src', 'new.js'));
+  project.write('src/new.js', code(60));
+  const projects = path.join(repo.dir, '.agent-arche', 'projects');
+  const session = path.join(projects, fs.readdirSync(projects).find((name) => name.startsWith('session-')));
+  const file = fs.readdirSync(session).map((name) => path.join(session, name)).find((name) => JSON.parse(fs.readFileSync(name, 'utf8')).root === project.dir);
+  const state = fs.readFileSync(file, 'utf8');
+  fs.writeFileSync(file, state.slice(0, 40));
+  assert.match(reason(), /cannot read its own state/);
+  assert.match(hook('stop').systemMessage, /cannot read its own state/);
+  assert.match(reason(), /cannot read its own state/, 'nothing overwrites it on the way');
+  fs.writeFileSync(file, JSON.stringify({ root: project.dir }));
+  assert.match(reason(), /Second look/, 'without a starting point the whole branch is reviewed');
+  assert.match(reason(), /Second look/);
+});
+
+test('reviewBefore: a new project without commits is reviewed as a whole', () => {
+  const { hook, edit, shell } = setup({ reviewBefore: ['Lane ready'] });
+  const fresh = gitRepo('fresh');
+  edit(path.join(fresh.dir, 'src', 'new.js'));
+  fresh.write('src/new.js', code(60));
+  fresh.commit();
+  assert.deepStrictEqual(hook('stop'), {});
+  assert.match(shell('orca send "Lane ready"').hookSpecificOutput.permissionDecisionReason, /Second look/);
 });

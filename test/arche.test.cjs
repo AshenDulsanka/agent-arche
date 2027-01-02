@@ -372,6 +372,7 @@ test('second look: asked once per sizeable change, again only after another one'
   assert.match(look.reason, /word for word/);
   assert.match(look.reason, /write a small test for each/, 'the reviewer proves bugs by running code');
   assert.match(look.reason, /full test suites .* background/, 'the suites run next to the reviewer, not before it');
+  assert.match(look.reason, /once the log file shows that the full suites have ended, not before/, 'its failing tests stay out of that run');
   assert.match(look.reason, /move those tests into the project's test files/, 'proofs are kept, not written again');
   assert.match(look.reason, /never a decision for the user/, 'missing points are fixed, not handed back');
   const [, diff] = look.reason.match(/git (diff [0-9a-f]{40} [0-9a-f]{40})/);
@@ -396,13 +397,22 @@ test('second look: asked once per sizeable change, again only after another one'
 
 test('second look: leaves the index alone and never stores files that are not source', () => {
   const r = reviewRepo();
+  r.write('settings.json', '{}');
+  r.write('src/gone.js', r.lines(3));
+  r.sh('add', '-A'); r.sh('commit', '-qm', 'settings');
   r.start('i');
+  fs.rmSync(path.join(r.dir, 'src/gone.js'));
   r.write('src/new.js', r.lines(60));
-  r.write('notes.env', 'SECRET=1');
+  r.write('notes.env', 'hunter2value=1');
+  r.write('settings.json', '{"key": "hunter2value"}');
   const before = r.sh('status', '--porcelain').stdout;
   const [, diff] = r.stop('i').reason.match(/git (diff [0-9a-f]{40} [0-9a-f]{40})/);
   assert.strictEqual(r.sh('status', '--porcelain').stdout, before);
-  assert.doesNotMatch(r.sh(...diff.split(' ')).stdout, /SECRET/);
+  assert.doesNotMatch(r.sh(...diff.split(' ')).stdout, /hunter2value/);
+  assert.match(r.sh(...diff.split(' '), '--stat').stdout, /gone\.js/);
+  const stored = r.sh('cat-file', '--batch-all-objects', '--batch').stdout;
+  assert.match(stored, /const v59/);
+  assert.doesNotMatch(stored, /hunter2value/);
 });
 
 test('second look: work from before the session does not count, and it can be turned off', () => {

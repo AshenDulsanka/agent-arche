@@ -35,6 +35,22 @@ npx agent-arche update --platform=codex
 
 Run it once per agent; a project can have both. `update` removes files from earlier versions (old hooks, the old context compiler, retired skills, Codex orchestration agents) and keeps your own settings and hooks.
 
+### Home repo
+
+If you start every chat in one repo and change other projects from there, install the hooks in that repo:
+
+```bash
+npx agent-arche --platform=claude --home --yes
+```
+
+The hooks then follow each project the chat changes, worktrees included: test guard, second look and project memory. Nothing is written into those projects; the state stays in the home repo's `.agent-arche/projects/` (git-ignored). Check commands and the push gate run only in projects that have their own `.agent-arche/config.json`. Projects that are only read are left alone.
+
+If agents hand finished work over with a command, list a text from that command in the home repo's `.agent-arche/config.json`. The second look then comes before the handover instead of after it:
+
+```json
+{ "home": true, "reviewBefore": ["Lane ready"] }
+```
+
 ## How a session runs
 
 ```mermaid

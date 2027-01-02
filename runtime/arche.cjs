@@ -32,6 +32,9 @@ const LIMITS = {
   secondLookLines: 40,
   largeChangeLines: 200,
   lookMinutes: 30,
+  projectDays: 30,
+  followMs: 4000,
+  commandPlaces: 300,
 };
 
 // ─── paths and files ─────────────────────────────────────────────────────────
@@ -47,17 +50,30 @@ function findRoot(start) {
 }
 
 let ROOT = findRoot(process.env.CLAUDE_PROJECT_DIR || process.cwd());
+const INSTALL_ROOT = path.resolve(__dirname, '..', '..');
+let HOME = null;
 const p = (...parts) => path.join(ROOT, ...parts);
 const read = (file) => { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } };
 const readJson = (file, fallback) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; } };
 function writeJson(file, value) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`);
+  const text = `${JSON.stringify(value, null, 2)}\n`;
+  const part = `${file}.${process.pid}.tmp`;
+  try {
+    fs.writeFileSync(part, text);
+    fs.renameSync(part, file);
+  } catch {
+    fs.rmSync(part, { force: true });
+    fs.writeFileSync(file, text);
+  }
 }
+
+const shortHash = (text) => crypto.createHash('sha1').update(text).digest('hex').slice(0, 16);
+const inOtherProject = () => HOME !== null && ROOT !== HOME;
 
 const STATE_FILE = () => p('.agent-arche', 'state.json');   // committed
 const USER_CONFIG = () => path.join(os.homedir(), '.agent-arche', 'config.json');
-const LOCAL_FILE = () => p('.agent-arche', 'local.json');   // gitignored, per worktree
+const LOCAL_FILE = () => (inOtherProject() ? path.join(HOME, '.agent-arche', 'projects', `${shortHash(ROOT)}.json`) : p('.agent-arche', 'local.json'));
 const CONFIG_FILE = () => p('.agent-arche', 'config.json'); // committed
 
 function git(args, opts = {}) {
@@ -91,10 +107,11 @@ function detectChecks() {
 
 function config() {
   const saved = readJson(CONFIG_FILE(), {});
-  const detected = detectChecks();
+  const detected = inOtherProject() && !fs.existsSync(CONFIG_FILE()) ? { fast: null, full: null, file: null } : detectChecks();
   return {
     baseBranch: saved.baseBranch || null,
     secondLookLines: saved.secondLookLines ?? LIMITS.secondLookLines,
+    reviewBefore: [saved.reviewBefore || []].flat(),
     crossReview: readJson(USER_CONFIG(), {}).crossReview === true && saved.crossReview !== false,
     checks: { ...detected, ...(saved.checks || {}) },
   };
@@ -686,11 +703,112 @@ function context(event, text) {
   return emit({ hookSpecificOutput: { hookEventName: event, additionalContext: text } });
 }
 
-const ARCHE_CMD = `node .${PLATFORM}/arche/arche.cjs`;
+function archeCmd() {
+  if (!HOME) return `node .${PLATFORM}/arche/arche.cjs`;
+  const quoted = (dir) => JSON.stringify(dir.replace(/\\/g, '/'));
+  return `node ${quoted(path.join(HOME, `.${PLATFORM}`, 'arche', 'arche.cjs'))} --project ${quoted(ROOT)}`;
+}
 
 const STEPS = 'Every step re-sends the whole conversation, so take few, full steps: put independent searches, reads and edits in one step, read only the parts of large files you need, and run the checks once when the change is complete. Send the output of long checks to a file and search that file; never run a check again only to see more of its output.';
 const TESTS = 'Every change in behaviour comes with a test that fails without it, in the nearest existing test file. Before finishing, compare the result with each point of the request.';
 const LARGE_CHANGE = 'After a larger change the Stop hook asks for a second look, and the full test suites run once after it. So finish as soon as the code is complete and its own tests pass; do not run the full suites before that.';
+
+const HOME_RULE = 'This is a home repo: agent-arche also follows the projects you change in other folders. Name the project folder in each command that changes one (`cd <folder> && ...`), so the hooks see it.';
+
+
+function realPath(dir) {
+  try { return fs.realpathSync.native(dir); } catch { return path.resolve(dir); }
+}
+
+function useHome() {
+  HOME = readJson(path.join(INSTALL_ROOT, '.agent-arche', 'config.json'), {}).home === true ? realPath(INSTALL_ROOT) : null;
+  if (HOME) ROOT = HOME;
+}
+
+function projectAt(target) {
+  for (let dir = path.resolve(target); ; dir = path.dirname(dir)) {
+    if (fs.existsSync(path.join(dir, '.git'))) return realPath(dir);
+    if (path.dirname(dir) === dir) return null;
+  }
+}
+
+function inProject(root, fn) {
+  const before = ROOT;
+  ROOT = root;
+  try { return fn(); } finally { ROOT = before; }
+}
+
+const sessionDir = (session) => path.join(HOME, '.agent-arche', 'projects', `session-${shortHash(String(session || 'default'))}`);
+
+function sessionRoots(session) {
+  if (!HOME) return [ROOT];
+  let names = [];
+  try { names = fs.readdirSync(sessionDir(session)).sort(); } catch { return [HOME]; }
+  const roots = names.map((name) => readJson(path.join(sessionDir(session), name), {}).root);
+  return [HOME, ...roots.filter((root) => root && fs.existsSync(path.join(root, '.git')))];
+}
+
+function forgetOldProjects() {
+  const dir = path.join(HOME, '.agent-arche', 'projects');
+  if (!fs.existsSync(dir)) return;
+  for (const name of fs.readdirSync(dir)) {
+    const file = path.join(dir, name);
+    if (Date.now() - fs.statSync(file).mtimeMs > LIMITS.projectDays * 86400000) fs.rmSync(file, { recursive: true, force: true });
+  }
+}
+
+function followProjects(input, roots) {
+  const started = Date.now();
+  const notes = [];
+  for (const root of roots) {
+    const file = path.join(sessionDir(input.session_id), `${shortHash(root)}.json`);
+    if (root === HOME || fs.existsSync(file)) continue;
+    if (Date.now() - started > LIMITS.followMs) break;
+    inProject(root, () => {
+      rememberSessionStart(input);
+      const manifest = read(p('memory', 'manifest.md'));
+      if (manifest) notes.push(`Memory of ${root}:\n${manifest.trim().slice(0, LIMITS.manifestChars)}\nMore: \`${archeCmd()} mem query "<task>"\`.`);
+    });
+    writeJson(file, { root });
+  }
+  return notes.join('\n\n');
+}
+
+const READ_ONLY = /^(cd|pushd|popd|pwd|ls|dir|cat|head|tail|less|more|grep|rg|wc|stat|file|tree|which|echo|printf|test|true|sleep|date|jq|diff|cut|uniq|nl|set-location|sl|get-content|gc|get-childitem|gci|select-string|test-path|get-item)$/i;
+const READ_ONLY_GIT = /^(status|log|diff|show|rev-parse|rev-list|ls-files|ls-tree|blame|grep|cat-file|merge-base|describe|shortlog)$/;
+const CHANGE_DIR = /^(cd|pushd|set-location|sl)$/i;
+
+function onlyReads(command) {
+  const bare = command.replace(/"[^"]*"|'[^']*'/g, 'x').replace(/\d?>&\d/g, '').replace(/[\d&*]?>>?\s*(?:\/dev\/null|\$null|nul\b)/gi, '');
+  if (bare.includes('>') || /\$\(|`/.test(command)) return false;
+  return splitCommands(command.replace(/\d?>&\d/g, '')).every((segment) => {
+    const w = commandWords(segment);
+    if (w[0] !== 'git') return !w.length || READ_ONLY.test(w[0]);
+    let i = 1;
+    while (w[i] && w[i].startsWith('-')) i += /^-[cC]$/.test(w[i]) ? 2 : 1;
+    return READ_ONLY_GIT.test(w[i] || '') && !w.some((a) => a.startsWith('--output'));
+  });
+}
+
+function nativePath(word) {
+  const text = word.replace(/^(.{2,}?):\/.*$/, '$1').replace(/^~(?=[\\/]|$)/, os.homedir());
+  return process.platform === 'win32' ? text.replace(/^\/([a-z])(?=\/|$)/i, '$1:/') : text;
+}
+
+function commandPlaces(command, cwd) {
+  let dir = cwd;
+  let pushDir = null;
+  const places = new Set([cwd]);
+  for (const segment of splitCommands(command)) {
+    const found = [...segment.matchAll(/"([^"]*)"|'([^']*)'|([^\s"'=(),]+)/g)].map((m) => m[1] ?? m[2] ?? m[3]);
+    const at = found.map((word) => (word.length && word.length < 300 && !/[\n*?<>|]/.test(word) ? path.resolve(dir, nativePath(word)) : dir));
+    if (places.size < LIMITS.commandPlaces) at.forEach((place) => places.add(place));
+    const start = found.findIndex((word) => CHANGE_DIR.test(word));
+    if (start >= 0 && start <= 1 && at[start + 1]) dir = at[found[start + 1].startsWith('-') ? start + 2 : start + 1] || dir;
+    if (PUSH_CMD.test(segment)) pushDir = found.includes('-C') ? at[found.indexOf('-C') + 1] : dir;
+  }
+  return { places: [...places], pushDir };
+}
 
 const ROUTING = {
   claude: 'Delegate to subagents only when it saves main context: Explore for wide searches or reading many files; test-runner for test/build runs with long output; reviewer for diff-review or thermo-nuclear-code-quality-review in a fresh context. Do short lookups and all implementation yourself. Run independent subagents in parallel.',
@@ -715,18 +833,19 @@ function rememberSessionStart(input) {
 }
 
 function hookSessionStart(input) {
+  if (HOME) forgetOldProjects();
   rememberSessionStart(input);
   const out = [STEPS, TESTS];
   if (fs.existsSync(path.join(__dirname, '..', 'agents'))) out.push(ROUTING[PLATFORM]);
   const cfg = config();
   if (cfg.secondLookLines > 0) out.push(LARGE_CHANGE);
   if (cfg.checks.fast || cfg.checks.full) {
-    out.push(`Before saying work is done, \`${ARCHE_CMD} check\` must pass (the Stop hook enforces it).`);
+    out.push(`Before saying work is done, \`${archeCmd()} check\` must pass (the Stop hook enforces it).`);
   }
   const manifest = read(p('memory', 'manifest.md'));
   if (manifest) {
     out.push(`Project memory (memory/manifest.md):\n${manifest.trim().slice(0, LIMITS.manifestChars)}`);
-    out.push(`More memory: \`${ARCHE_CMD} mem query "<task>"\`, then \`mem show <ID>\`. Write a card (\`mem add\`) only for a durable decision, constraint, reusable pattern or recurring gotcha that the code does not show.`);
+    out.push(`More memory: \`${archeCmd()} mem query "<task>"\`, then \`mem show <ID>\`. Write a card (\`mem add\`) only for a durable decision, constraint, reusable pattern or recurring gotcha that the code does not show.`);
     const local = readJson(LOCAL_FILE(), {});
     const stale = new Set([...(local.suspectCards || []), ...loadCards().filter(isExpired).map((c) => c.id)]);
     if (stale.size) out.push(`${stale.size} memory card(s) need re-checking: ${[...stale].slice(0, 8).join(', ')}.`);
@@ -736,7 +855,8 @@ function hookSessionStart(input) {
     const age = (Date.now() - fs.statSync(handoff).mtimeMs) / 86400000;
     if (age <= LIMITS.handoffDays) out.push('A handoff from an earlier session is at .agent-arche/handoff.md; read it if the task continues that work.');
   }
-  if (fs.existsSync(path.join(__dirname, '..', 'skills', 'deslop')) || fs.existsSync(p('.agents', 'skills', 'deslop'))) {
+  if (HOME) out.push(HOME_RULE);
+  else if (fs.existsSync(path.join(__dirname, '..', 'skills', 'deslop')) || fs.existsSync(p('.agents', 'skills', 'deslop'))) {
     const s = deslopState();
     if (s.status !== 'done') out.push('The first deslop pass of this repo is not finished; offer to run the deslop skill when the user has no urgent task.');
   }
@@ -755,14 +875,17 @@ function hookPrompt(input) {
   // Sessions resumed or started before the hooks existed get their baseline on the first prompt.
   rememberSessionStart(input);
   const prompt = String(input.prompt || '');
-  if (!prompt.startsWith('<task-notification>')) allowNextLook(input.session_id);
-  if (prompt.length < 12 || prompt.startsWith('/') || !fs.existsSync(cardsDir())) return emit({});
+  const roots = sessionRoots(input.session_id);
+  if (!prompt.startsWith('<task-notification>')) roots.forEach((root) => inProject(root, () => allowNextLook(input.session_id)));
+  if (prompt.length < 12 || prompt.startsWith('/')) return emit({});
   const files = filesInText(prompt);
-  const hits = rank(loadCards(), prompt, files)
-    .filter((h) => h.pathHit || (h.matched >= 2 && h.coverage >= 0.34))
-    .slice(0, LIMITS.promptHits);
-  if (!hits.length) return emit({});
-  context('UserPromptSubmit', `Possibly relevant project memory (read with \`${ARCHE_CMD} mem show <ID>\` if needed):\n${hits.map((h) => label(h.card)).join('\n')}`);
+  const found = roots.map((root) => inProject(root, () => {
+    const hits = rank(loadCards(), prompt, files)
+      .filter((h) => h.pathHit || (h.matched >= 2 && h.coverage >= 0.34))
+      .slice(0, LIMITS.promptHits);
+    return hits.length ? `Possibly relevant project memory (read with \`${archeCmd()} mem show <ID>\` if needed):\n${hits.map((h) => label(h.card)).join('\n')}` : '';
+  })).filter(Boolean);
+  context('UserPromptSubmit', found.join('\n'));
 }
 
 // ─── command safety ──────────────────────────────────────────────────────────
@@ -874,23 +997,58 @@ function deny(reason) {
   });
 }
 
+const SHELL_TOOL = /^(Bash|PowerShell|shell|exec_command|local_shell|unified_exec)$/i;
+
+function pushProblem() {
+  if (!config().checks.full) return null;
+  const changes = trackedChanges();
+  if (changes === null || changes.length) return 'uncommitted changes. Commit or stash them, then run the full check, so the gate checks exactly what is pushed.';
+  if (readJson(LOCAL_FILE(), {}).pushPassedHead === git(['rev-parse', 'HEAD'])) return null;
+  return `the local CI gate has not passed on this commit. Run \`${archeCmd()} check --full\` and fix every failure first.`;
+}
+
+function lookBeforeHandover(command, session) {
+  const marks = config().reviewBefore;
+  if (process.env.ARCHE_REVIEWER || !marks.some((mark) => mark && command.includes(mark))) return null;
+  for (const root of sessionRoots(session)) {
+    const question = inProject(root, () => reviewQuestion(session));
+    if (question) return `Nothing was run. The work in ${root} gets its second look before it is handed over; do this, then run the command again.\n${question}`;
+  }
+  return null;
+}
+
+function followTool(input, command, places) {
+  if (!HOME || process.env.ARCHE_REVIEWER || (command && onlyReads(command))) return '';
+  try {
+    return followProjects(input, new Set(places.map(projectAt).filter(Boolean)));
+  } catch {
+    return '';
+  }
+}
+
 function hookPreTool(input) {
-  const tool = String(input.tool_name || '');
+  const cwd = input.cwd || ROOT;
+  if (!SHELL_TOOL.test(String(input.tool_name || ''))) {
+    const edited = editedFiles(input).map((file) => path.resolve(cwd, file));
+    return tell(edited.length ? followTool(input, '', edited) : '');
+  }
   const command = String((input.tool_input && (input.tool_input.command || input.tool_input.cmd)) || '');
-  if (!command || !/^(Bash|PowerShell|shell|exec_command|local_shell|unified_exec)$/i.test(tool)) return emit({});
+  if (!command) return emit({});
   const reason = destructive(command);
   if (reason) return deny(`${reason}. Use a narrower, reversible command, or ask the user to run it.`);
   if (readsSecret(command)) return deny('reading a .env file. Secrets stay out of the context; read .env.example instead.');
-  if (PUSH_CMD.test(command) && config().checks.full) {
-    const changes = trackedChanges();
-    if (changes === null || changes.length) {
-      return deny('uncommitted changes. Commit or stash them, then run the full check, so the gate checks exactly what is pushed.');
-    }
-    if (readJson(LOCAL_FILE(), {}).pushPassedHead !== git(['rev-parse', 'HEAD'])) {
-      return deny(`the local CI gate has not passed on this commit. Run \`${ARCHE_CMD} check --full\` and fix every failure first.`);
-    }
+  const { places, pushDir } = commandPlaces(command, cwd);
+  if (PUSH_CMD.test(command)) {
+    const problem = inProject((HOME && projectAt(pushDir || cwd)) || ROOT, pushProblem);
+    if (problem) return deny(problem);
   }
-  return emit({});
+  const question = lookBeforeHandover(command, input.session_id);
+  if (question) return deny(question);
+  return tell(followTool(input, command, places));
+}
+
+function tell(text) {
+  return PLATFORM === 'claude' ? context('PreToolUse', text) : emit({});
 }
 
 // Claude edit tools carry file_path; a Codex apply_patch carries the patch text.
@@ -902,17 +1060,20 @@ function editedFiles(input) {
   return [...patch.matchAll(/^\*\*\* (?:Update|Add) File: (.+)$/gm)].map((m) => m[1].trim());
 }
 
+function lintFailure(file) {
+  const command = config().checks.file;
+  if (!command) return null;
+  const rel = path.relative(ROOT, file).replace(/\\/g, '/');
+  if (rel.startsWith('..') || !/^[\w./@+-]+$/.test(rel) || !SOURCE_EXT.test(rel) || !fs.existsSync(p(rel))) return null;
+  const res = runShell(command.replaceAll('{file}', rel));
+  return res.ok ? null : `${rel}:\n${tail(res.output, 20)}`;
+}
+
 function hookPostEdit(input) {
-  const cfg = config();
-  if (!cfg.checks.file) return emit({});
-  const failures = [];
-  for (const file of editedFiles(input)) {
-    const rel = path.relative(ROOT, path.resolve(ROOT, file)).replace(/\\/g, '/');
-    // Only plain path characters reach the shell, so a crafted file name cannot inject commands.
-    if (rel.startsWith('..') || !/^[\w./@+-]+$/.test(rel) || !SOURCE_EXT.test(rel) || !fs.existsSync(p(rel))) continue;
-    const res = runShell(cfg.checks.file.replaceAll('{file}', rel));
-    if (!res.ok) failures.push(`${rel}:\n${tail(res.output, 20)}`);
-  }
+  const failures = editedFiles(input).map((file) => {
+    const full = path.resolve(HOME ? input.cwd || ROOT : ROOT, file);
+    return inProject((HOME && projectAt(full)) || ROOT, () => lintFailure(HOME ? path.join(realPath(path.dirname(full)), path.basename(full)) : full));
+  }).filter(Boolean);
   if (!failures.length) return emit({});
   const reason = `Lint/format failed. Fix before continuing:\n${failures.join('\n')}`;
   return emit({ decision: 'block', reason, hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: reason } });
@@ -996,7 +1157,7 @@ const OWN_REVIEWER = PLATFORM === 'claude' ? 'one fresh subagent (Agent tool, `g
 
 function lookTask(before, after, requests, fixes) {
   return [
-    'You review work in this repository. Another agent wrote it and you have not seen it before.',
+    `You review work in ${HOME ? `the repository ${ROOT}; run every command there` : 'this repository'}. Another agent wrote it and you have not seen it before.`,
     fixes ? 'These findings were fixed after a first review. Only try to break the fixes and what they touch:' : 'The user\'s requests, word for word:',
     `<text>\n${requests.trim()}\n</text>`,
     `Read \`git diff ${before} ${after}\`, which is this work, and the changed files it leaves out, such as SQL or settings files (\`git status\`), then the code around them, several files per step.`,
@@ -1023,7 +1184,7 @@ function look(before, after, fixes) {
 }
 
 function secondLook(before, after, count) {
-  const command = `${ARCHE_CMD} look ${before} ${after}`;
+  const command = `${archeCmd()} look ${before} ${after}`;
   return [
     `Second look before you finish: ${config().crossReview ? REVIEWER.name : OWN_REVIEWER} reviews what you wrote. Do not run the full test suites first, they come once at the end. Run \`${command}\` with the user's requests behind this work, word for word but without passwords, keys or customer data, on standard input. ${config().crossReview ? 'It takes several minutes, so give it the longest timeout or run it in the background, and wait for its report.' : 'It prints the task for the reviewer.'}`,
     `Then run the test file it names. A finding whose test fails is proven; the reviewer often cannot run tests itself, so correct a test that fails for another reason, and drop a finding only when a correct test passes.`,
@@ -1063,8 +1224,7 @@ function reviewQuestion(session) {
   return asks.join('\n\n');
 }
 
-function hookStop(input) {
-  if (process.env.ARCHE_REVIEWER) return emit({});
+function stopAnswer(input) {
   const local = readJson(LOCAL_FILE(), {});
   const session = String(input.session_id || 'default');
   // Consecutive blocks only: a pass resets the count, so later tasks in a long session are
@@ -1078,11 +1238,11 @@ function hookStop(input) {
   };
   const block = (reason, failedTree = null) => {
     saveGate({ blocks: gate.blocks + 1, failedTree });
-    return emit({ decision: 'block', reason });
+    return { decision: 'block', reason: inOtherProject() ? `In ${ROOT} (if another chat made these changes, say so and finish):\n${reason}` : reason };
   };
   const pass = () => {
     if (gate.blocks) saveGate({ blocks: 0, failedTree: null });
-    return emit({});
+    return {};
   };
   if (gate.blocks >= LIMITS.stopBlocks) return pass();
 
@@ -1094,7 +1254,7 @@ function hookStop(input) {
   // Nothing changed since the last failure, so the same check would fail again.
   if (tree && gate.failedTree === tree) {
     if (gate.blocks) saveGate({ blocks: 0, failedTree: tree });
-    return emit({ systemMessage: 'agent-arche: the project checks still fail; see the reply above.' });
+    return { systemMessage: 'agent-arche: the project checks still fail; see the reply above.' };
   }
   const dirty = workingTreeFiles();
 
@@ -1117,10 +1277,21 @@ function hookStop(input) {
       const fresh = readJson(LOCAL_FILE(), {});
       fresh.deslopReminded = session;
       writeJson(LOCAL_FILE(), fresh);
-      return block(`Run the deslop skill on the source files you changed (${files.slice(0, 10).join(', ')}${files.length > 10 ? ', …' : ''}), then \`${ARCHE_CMD} deslop mark --changed\`.`);
+      return block(`Run the deslop skill on the source files you changed (${files.slice(0, 10).join(', ')}${files.length > 10 ? ', …' : ''}), then \`${archeCmd()} deslop mark --changed\`.`);
     }
   }
   return pass();
+}
+
+function hookStop(input) {
+  if (process.env.ARCHE_REVIEWER) return emit({});
+  let answer = {};
+  for (const root of sessionRoots(input.session_id)) {
+    const next = inProject(root, () => stopAnswer(input));
+    if (next.decision) return emit(next);
+    answer = { ...answer, ...next };
+  }
+  return emit(answer);
 }
 
 function hookPreCompact() {
@@ -1145,6 +1316,7 @@ function flag(args, name) {
 }
 
 const HELP = `agent-arche runtime
+  --project <folder> <command>       run a command below for another project (home repo installs)
   mem query "<task>" [--paths a,b]   top memory cards for a task
   mem show <ID>                      print a card
   mem add <kind> "<summary>" [--paths globs] [--tags t] [--force]
@@ -1158,11 +1330,14 @@ const HELP = `agent-arche runtime
   config                             show effective config
   hook <session-start|prompt|pre-tool|post-edit|stop|pre-compact>`;
 
-function main(argv) {
+function main(args) {
+  const named = args[0] === '--project';
+  const argv = named ? args.slice(2) : args;
   const [cmd, sub, ...rest] = argv;
   if (cmd === 'hook') {
     const input = readStdin();
     if (input.cwd && !process.env.CLAUDE_PROJECT_DIR) ROOT = findRoot(input.cwd);
+    useHome();
     try {
       ({
         'session-start': hookSessionStart,
@@ -1178,6 +1353,12 @@ function main(argv) {
       else emit({});
     }
     return;
+  }
+  useHome();
+  if (named) {
+    const root = args[1] && projectAt(args[1]);
+    if (!root) return fail(`no git project at ${args[1]}`);
+    ROOT = root;
   }
   const out = (text) => { if (text) process.stdout.write(`${text}\n`); };
   switch (cmd) {

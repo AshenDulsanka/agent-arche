@@ -22,6 +22,7 @@ import {
   SKILL_GROUPS,
   migrateSkillNames,
   recommendedSkills,
+  scopeHasHooks,
   type InstallScope,
   type Platform,
   type ProjectStage,
@@ -51,6 +52,7 @@ export interface AppOptions {
   force?: boolean;
   // Claude Code only: generate CLAUDE.md on first install when it is missing.
   init?: boolean;
+  home?: boolean;
   yes?: boolean;
   platform?: Platform;
   scope?: InstallScope;
@@ -359,6 +361,12 @@ async function generateClaudeMd(cwd: string, yes: boolean): Promise<boolean> {
   return false;
 }
 
+function markHomeRepo(cwd: string): void {
+  const file = path.join(cwd, ".agent-arche", "config.json");
+  const saved = JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
+  fs.writeFileSync(file, `${JSON.stringify({ ...saved, home: true }, null, 2)}\n`);
+}
+
 function agentsMdBlock(scope: InstallScope): string {
   return [
     "## Agent harness (agent-arche)",
@@ -380,6 +388,7 @@ export async function runApp({
   projectStage: requestedProjectStage,
   selectedSkills: requestedSkills,
   init = true,
+  home = false,
 }: AppOptions = {}): Promise<number> {
   const cwd = process.cwd();
   const pkg = readPackageJson();
@@ -413,7 +422,7 @@ export async function runApp({
   }
 
   selectedSkills = await chooseSkills(projectType ?? "general", projectStage ?? "established", selectedSkills, yes) ?? undefined;
-  if (!selectedSkills || selectedSkills.length === 0) return 0;
+  if (!selectedSkills || (selectedSkills.length === 0 && !scopeHasHooks(scope))) return 0;
 
   const existing = readMeta(path.join(cwd, platform === "claude" ? ".claude" : ".codex"));
   // Installs older than 1.5.0 used the previous layout (orchestration, context compiler, commerce).
@@ -426,13 +435,14 @@ export async function runApp({
     && existing.version === pkg.version
     && sameSkills(existing.selectedSkills, plan.selectedSkills)
     && !force
+    && !home
   ) {
     showExisting(existing);
     return 0;
   }
 
   note(formatPlan(plan), `Install in ${relativeTarget(path.dirname(cwd), cwd)}`);
-  note(`${PLATFORM_META[platform].label} · ${INSTALL_SCOPE_META[scope].label}\n${plan.selectedSkills.join(", ")}`, "Setup");
+  note(`${PLATFORM_META[platform].label} · ${INSTALL_SCOPE_META[scope].label}\n${plan.selectedSkills.join(", ") || "No skills"}`, "Setup");
 
   if (!yes) {
     const approved = await confirm({
@@ -447,6 +457,7 @@ export async function runApp({
 
   const removedLegacy = removeLegacyPaths(cwd, plan.legacyPaths);
   const result = await installPlan(cwd, plan, platform, scope, pkg.version);
+  if (home) markHomeRepo(cwd);
   if (plan.agentsMdBlock) {
     const status = upsertManagedBlock(path.join(cwd, "AGENTS.md"), agentsMdBlock(scope));
     if (status !== "unchanged") result.results.push({ label: "AGENTS.md", msg: `${status} agent-arche block` });

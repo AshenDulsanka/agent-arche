@@ -571,9 +571,14 @@ test('mem verify: replaces a field over several lines whole and adds to a list o
   assert.match(verify('verified:\n  by: someone\n  at: "2026-01-01"\n'), /^verified: \{ by: "agent-arche[^\n]+\nowner: me\n/m);
   const list = verify('verified:\n  - { by: "someone", at: "2026-01-01" }\n');
   assert.match(list, /^verified:\n {2}- \{ by: "someone", at: "2026-01-01" \}\n {2}- \{ by: "agent-arche[^\n]+\nowner: me\n/m);
+  assert.match(verify('verified:\n  - by: someone\n    at: "2026-01-01"\n'), /^verified:\n {2}- by: someone\n {4}at: "2026-01-01"\n {2}- \{ by: "agent-arche[^\n]+\nowner: me\n/m);
+  assert.match(verify('verified: [{ by: "a" }, { by: "b" }]\n'), /^verified: \[\{ by: "a" \}, \{ by: "b" \}, \{ by: "agent-arche[^\n]+\}\]\nowner: me\n/m);
+  assert.match(verify('verified: []\n'), /^verified: \[\{ by: "agent-arche[^\n]+\}\]\n/m);
+  const odd = 'verified: [{ by: "a" }] # checked twice\n';
+  assert.ok(verify(odd).includes(odd), 'what it cannot add to stays as it is');
 });
 
-test('test guard: a test file with spaces in its path is guarded, and its command is quoted', () => {
+test('test guard: a test file with spaces in its path is guarded, and its command needs no quotes', () => {
   const r = reviewRepo();
   r.write('test/my price.test.cjs', 'assert.equal(price(4), 40);\n');
   r.sh('add', '-A'); r.sh('commit', '-qm', 'spaces');
@@ -581,7 +586,8 @@ test('test guard: a test file with spaces in its path is guarded, and its comman
   r.write('test/my price.test.cjs', 'assert.equal(price(4), 41);\n');
   const { reason } = r.stop('sp');
   assert.match(reason, /my price\.test\.cjs:1.*price\(4\), 40/);
-  assert.match(reason, /git show '[0-9a-f]+:test\/my price\.test\.cjs'/);
+  const [, blob] = reason.match(/git show ([0-9a-f]{40})`/);
+  assert.match(r.sh('show', blob).stdout, /price\(4\), 40/, 'readable in any shell, without quoting the name');
 });
 
 test('look: a program in the project folder is never taken for the reviewer', () => {

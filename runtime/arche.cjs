@@ -348,13 +348,19 @@ function memAdd(kind, summary, opts) {
   return `${id} created at memory/cards/${id}.md. Replace the body with the evidence.`;
 }
 
+function appended(field, value) {
+  const item = /^[^\n]*\n([ \t]*-[ \t]+)/.exec(field);
+  if (item) return `${field.trimEnd()}\n${item[1]}${value}`;
+  const inline = /^([\w-]+:\s*\[)(.*)\]\s*$/s.exec(field);
+  return inline && `${inline[1]}${[inline[2].trimEnd().replace(/,$/, ''), value].filter((part) => part.trim()).join(', ')}]`;
+}
+
 function setFrontmatterField(text, key, value) {
   const end = /\r?\n---(\r?\n|$)/.exec(text).index;
   const front = text.slice(0, end);
   const re = new RegExp(`^${key}:.*(?:\\r?\\n(?:[ \\t]+\\S.*|-[ \\t].*))*`, 'm');
   const field = (re.exec(front) || [])[0];
-  const item = field && /\n([ \t]*-[ \t]+)[^\n]*$/.exec(field);
-  const next = item && key === 'verified' ? `${field.trimEnd()}\n${item[1]}${value}` : `${key}: ${value}`;
+  const next = (field && appended(field, value)) || `${key}: ${value}`;
   return `${field ? front.replace(re, () => next) : `${front}\n${next}`}${text.slice(end)}`;
 }
 
@@ -363,6 +369,8 @@ function memVerify(id) {
   if (!card) return fail(`no card ${id}`);
   if (card.old) return fail(`${card.file} uses the old card format; run mem migrate first`);
   if (!/^---\r?\n[\s\S]*?\r?\n---(\r?\n|$)/.test(card.raw)) return fail(`${card.file} has no frontmatter; add it first`);
+  const verified = frontmatterFields(card.raw).find((field) => field.key === 'verified');
+  if (verified && /^verified:\s*(\[(?!.*\]\s*$)|[&*!|>#])/s.test(verified.lines.join('\n'))) return fail(`${card.file}: cannot add to its verified field; rewrite that field by hand first`);
   let text = setFrontmatterField(card.raw, 'x-verified-commit', `"${git(['rev-parse', '--short', 'HEAD']) || ''}"`);
   text = setFrontmatterField(text, 'stale_after', `"${isoDate(LIMITS.reviewDays)}"`);
   text = setFrontmatterField(text, 'verified', actorEvent());
@@ -909,7 +917,7 @@ function hookPostEdit(input) {
 // ─── review before finishing ─────────────────────────────────────────────────
 
 const TEST_FILE = /(?:(?:^|\/)(?:tests?|__tests__|specs?)\/.*|[._-](?:test|spec|integration|e2e)|(?:^|\/)test_[^/]*)\.(?:ts|tsx|js|jsx|cjs|mjs|py|go|rs|rb|java|kt|swift|cs|php|vue|svelte)$/i;
-const shellWord = (text) => (/^[\w./:@+-]+$/.test(text) ? text : `'${text.replaceAll("'", "'\\''")}'`);
+const shellSafe = (object) => (/^[\w./:@+-]+$/.test(object) ? object : git(['rev-parse', object]));
 const NOT_A_CHECK = /^(?:$|[{}()[\];,]+$|\/\/|\/?\*|#|import\b|from\b|(?:const|let|var)\b.*\brequire\()/;
 
 // Source lines added or removed since a commit, with new files counted in full.
@@ -1035,7 +1043,7 @@ function reviewQuestion(session) {
       'These checks were in existing tests before your change and are gone or different now:',
       ...dropped.slice(0, 12).map((d) => `- ${d.text}`),
       ...(dropped.length > 12 ? [`- … ${dropped.length - 12} more`] : []),
-      `An existing test states behaviour someone relies on, and its setup counts too: a stub or argument it now needs means the code depends on something it did not before. For each file, run the old version (for example \`git show ${shellWord(dropped[0].old)}\`) against your code and read why it fails. Keep your edit only where the user's request names that change, and tell the user. Everywhere else, put the old lines back unchanged and fix the code until they pass.`,
+      `An existing test states behaviour someone relies on, and its setup counts too: a stub or argument it now needs means the code depends on something it did not before. For each file, run the old version (for example \`git show ${shellSafe(dropped[0].old)}\`) against your code and read why it fails. Keep your edit only where the user's request names that change, and tell the user. Everywhere else, put the old lines back unchanged and fix the code until they pass.`,
     ].join('\n'));
   }
   const min = config().secondLookLines;

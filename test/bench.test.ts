@@ -212,6 +212,15 @@ test("the installer's own folders are dropped when they link out of the copy", (
   fs.symlinkSync(path.join(outside, "keep"), path.join(folder, ".agent-arche", ".gitignore"));
   dropOutsideLinks(folder);
   assert.deepStrictEqual(fs.readdirSync(path.join(folder, ".agent-arche")), ["config.json"]);
+
+  fs.mkdirSync(path.join(folder, "memory", "cards"), { recursive: true });
+  fs.writeFileSync(path.join(folder, "memory", "cards", "a.md"), "card");
+  fs.symlinkSync(path.join(outside, "keep"), path.join(folder, "memory", "manifest.md"));
+  fs.symlinkSync(path.join(outside, "keep"), path.join(folder, "memory", "cards", "b.md"));
+  fs.symlinkSync("a.md", path.join(folder, "memory", "cards", "c.md"));
+  dropOutsideLinks(folder);
+  assert.deepStrictEqual(fs.readdirSync(path.join(folder, "memory")), ["cards"]);
+  assert.deepStrictEqual(fs.readdirSync(path.join(folder, "memory", "cards")).sort(), ["a.md", "c.md"]);
 });
 
 test("instruction files that link out of the copy are dropped, links inside it are kept", () => {

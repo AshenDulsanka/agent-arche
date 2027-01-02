@@ -231,12 +231,14 @@ export function removeManagedBlock(folder: string): void {
 
 export function dropOutsideLinks(folder: string): void {
   const root = fs.realpathSync(folder);
-  for (const entry of [".agent-arche", ".agent-arche/.gitignore", ".agent-arche/config.json", "memory"]) {
-    const target = path.join(folder, entry);
-    if (!fs.lstatSync(target, { throwIfNoEntry: false })) continue;
+  const clean = (target: string): void => {
+    const entry = fs.lstatSync(target, { throwIfNoEntry: false });
+    if (entry?.isDirectory()) fs.readdirSync(target).forEach((name) => clean(path.join(target, name)));
+    if (!entry?.isSymbolicLink()) return;
     const real = fs.existsSync(target) ? fs.realpathSync(target) : "";
     if (!real.startsWith(root + path.sep)) fs.unlinkSync(target);
-  }
+  };
+  for (const entry of [".agent-arche", "memory"]) clean(path.join(folder, entry));
 }
 
 function installHarness(folder: string): void {

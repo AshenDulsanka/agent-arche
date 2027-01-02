@@ -1149,7 +1149,7 @@ function snapshot() {
   } catch {
     return null;
   } finally {
-    fs.rmSync(index, { force: true });
+    if (fs.existsSync(index)) fs.rmSync(index, { force: true });
   }
 }
 

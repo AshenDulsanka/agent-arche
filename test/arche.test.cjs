@@ -133,6 +133,7 @@ test('session start is small, stable and carries routing, manifest and stale car
   assert.strictEqual(a, b, 'identical input must give identical context (prompt cache)');
   assert.match(a, /Explore for wide searches/);
   assert.match(a, /in one step/);
+  assert.match(a, /never run a check again only to see more of its output/);
   assert.match(a, /do not run the full suites before that/);
   assert.match(a, /test that fails without it/);
   assert.match(a, /Purpose: test/);
@@ -377,11 +378,18 @@ test('second look: asked once per sizeable change, again only after another one'
   assert.match(look.reason, /one look is enough/, 'a small change gets no look at the fixes');
   r.write('src/new.js', r.lines(130));
   assert.deepStrictEqual(r.stop('l'), {}, 'fixing its findings does not start another');
-  r.write('src/more.js', r.lines(260));
+  r.write('src/more.js', r.lines(900));
+  assert.deepStrictEqual(r.stop('l'), {}, 'however large the fixes are');
+  r.run(['hook', 'prompt'], { session_id: 'l', prompt: '<task-notification>tests finished</task-notification>' });
+  r.write('src/more.js', r.lines(1000));
+  assert.deepStrictEqual(r.stop('l'), {}, 'a background task ending is not a new request');
+  r.run(['hook', 'prompt'], { session_id: 'l', prompt: 'now add the export' });
+  assert.deepStrictEqual(r.stop('l'), {}, 'a new request without new work');
+  r.write('src/export.js', r.lines(260));
   const second = r.stop('l');
-  assert.strictEqual(second.decision, 'block', 'a large piece of new work is looked at again');
+  assert.strictEqual(second.decision, 'block', 'the work for the next request gets its own look');
   assert.match(second.reason, /no third look/, 'serious fixes in a large change get one more look');
-  r.write('src/new.js', r.lines(300));
+  r.write('src/new.js', r.lines(500));
   assert.deepStrictEqual(r.stop('l'), {}, 'fixes after the last look do not start another');
 });
 

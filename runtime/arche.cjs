@@ -629,7 +629,7 @@ function context(event, text) {
 
 const ARCHE_CMD = `node .${PLATFORM}/arche/arche.cjs`;
 
-const STEPS = 'Every step re-sends the whole conversation, so take few, full steps: put independent searches, reads and edits in one step, read only the parts of large files you need, and run the checks once when the change is complete.';
+const STEPS = 'Every step re-sends the whole conversation, so take few, full steps: put independent searches, reads and edits in one step, read only the parts of large files you need, and run the checks once when the change is complete. Send the output of long checks to a file and search that file; never run a check again only to see more of its output.';
 const TESTS = 'Every change in behaviour comes with a test that fails without it, in the nearest existing test file. Before finishing, compare the result with each point of the request.';
 const LARGE_CHANGE = 'After a larger change the Stop hook asks for a second look, and the full test suites run next to it. So finish as soon as the code is complete and its own tests pass; do not run the full suites before that.';
 
@@ -684,10 +684,19 @@ function hookSessionStart(input) {
   context('SessionStart', out.join('\n'));
 }
 
+function allowNextLook(session) {
+  const local = readJson(LOCAL_FILE(), {});
+  const base = (local.reviewBase || {})[session];
+  if (!base?.looked) return;
+  local.reviewBase[session] = { ...base, looked: false, lines: changedLines(base.head) };
+  writeJson(LOCAL_FILE(), local);
+}
+
 function hookPrompt(input) {
   // Sessions resumed or started before the hooks existed get their baseline on the first prompt.
   rememberSessionStart(input);
   const prompt = String(input.prompt || '');
+  if (!prompt.startsWith('<task-notification>')) allowNextLook(input.session_id);
   if (prompt.length < 12 || prompt.startsWith('/') || !fs.existsSync(cardsDir())) return emit({});
   const files = filesInText(prompt);
   const hits = rank(loadCards(), prompt, files)
@@ -935,13 +944,12 @@ function reviewQuestion(session) {
   }
   const min = config().secondLookLines;
   const count = changedLines(base.head);
-  const newWorkForAnotherLook = Math.max(LIMITS.largeChangeLines, (base.looked || 0) / 2);
-  const look = min > 0 && count - base.lines >= (base.looked ? newWorkForAnotherLook : min);
+  const look = min > 0 && !base.looked && count - base.lines >= min;
   if (look) asks.push(secondLook(base.head, count - base.lines));
   if (!asks.length) return null;
   asks.push(FULL_REPORT);
   const fresh = readJson(LOCAL_FILE(), {});
-  fresh.reviewBase[session] = { ...base, askedTests: key, ...(look && { lines: count, looked: count }) };
+  fresh.reviewBase[session] = { ...base, askedTests: key, ...(look && { looked: true }) };
   writeJson(LOCAL_FILE(), fresh);
   return asks.join('\n\n');
 }

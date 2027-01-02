@@ -72,7 +72,6 @@ const scopeFlags = ["--skills-only", "--skills-hooks", "--skills-memory", "--sub
   .filter((flag) => args.includes(flag));
 
 function requestedScope(): InstallScope | undefined {
-  if (args.includes("--home") && scopeFlags.length === 0) return "skills-hooks";
   if (args.includes("--skills-only")) return "skills";
   if (args.includes("--skills-hooks")) return "skills-hooks";
   if (args.includes("--skills-memory")) return "skills-memory";
@@ -89,7 +88,6 @@ function requestedPlatform(): Platform | undefined {
 
 function requestedSkills(): string[] | undefined {
   const explicit = args.find((arg) => arg.startsWith("--select-skills="));
-  if (!explicit && args.includes("--home")) return args.includes("--all-skills") ? ["*"] : [];
   if (!explicit) return args.includes("--all-skills") ? ["*"] : undefined;
   return explicit.slice("--select-skills=".length).split(",").map((skill) => skill.trim()).filter(Boolean);
 }

@@ -43,7 +43,15 @@ If you start every chat in one repo and change other projects from there, instal
 npx agent-arche --platform=claude --home --yes
 ```
 
-The hooks then follow each project the chat changes, worktrees included: test guard, second look and project memory. Nothing is written into those projects; the state stays in the home repo's `.agent-arche/projects/` (git-ignored). Check commands and the push gate run only in projects that have their own `.agent-arche/config.json`. Projects that are only read are left alone.
+The hooks then follow each project the chat changes, worktrees included: test guard, second look and project memory. Projects that are only read are left alone. No files are added to the projects: the state stays in the home repo's `.agent-arche/projects/` (git-ignored), and only the snapshots for the second look are kept as loose objects in the project's own Git store.
+
+A project's own commands never run just because you edited a file in it. Allow the folders you trust, parent folders included, in the home repo's `.agent-arche/config.json` or in `~/.agent-arche/config.json`; a project cannot allow itself:
+
+```json
+{ "home": true, "runCommandsIn": ["~/work"] }
+```
+
+In allowed projects with their own `.agent-arche/config.json`, the lint, check and push gate commands run as in a normal install, and may write files there. Elsewhere they are skipped, which is said once, and the hooks' own Git calls ignore programs set in that project's Git settings (`core.fsmonitor`, hooks, filters, diff tools).
 
 If agents hand finished work over with a command, list a text from that command (any command that does more than read or print) in the home repo's `.agent-arche/config.json`. The second look then comes before the handover instead of after it:
 
@@ -66,6 +74,7 @@ flowchart TB
     E --> PE[PostToolUse hook<br/>lint the edited file, if configured]
     PE --> M
     M -->|shell command| PT[PreToolUse hook<br/>destructive commands · .env reads · push gate]
+    M -->|edit, before it runs| PH[PreToolUse hook<br/>home repo: start following the project]
     M --> ST{Stop hook}
     ST -->|session changed code| CK[arche check<br/>fast lint + types]
     CK -->|fail| M

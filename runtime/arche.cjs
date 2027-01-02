@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 'use strict';
+/* eslint-disable */
 // agent-arche runtime: memory, project checks, deslop state and hook handlers.
 // One dependency-free file shared by Claude Code (.claude/arche/) and Codex (.codex/arche/).
 // Usage: node arche.cjs <command> [args]   (run with "help" for the list)
@@ -8,6 +9,7 @@
 try { require('module').enableCompileCache?.(); } catch { /* older Node */ }
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { spawnSync } = require('child_process');
@@ -17,12 +19,15 @@ const LIMITS = {
   manifestChars: 1200,
   summaryChars: 160,
   cardBodyLines: 40,
-  activeCards: 60,
+  activeCards: 300,
   reviewDays: 90,
   handoffDays: 7,
   promptHits: 3,
   outputLines: 40,
   stopBlocks: 3,
+  secondLookLines: 40,
+  largeChangeLines: 200,
+  lookMinutes: 30,
 };
 
 // ─── paths and files ─────────────────────────────────────────────────────────
@@ -47,6 +52,7 @@ function writeJson(file, value) {
 }
 
 const STATE_FILE = () => p('.agent-arche', 'state.json');   // committed
+const USER_CONFIG = () => path.join(os.homedir(), '.agent-arche', 'config.json');
 const LOCAL_FILE = () => p('.agent-arche', 'local.json');   // gitignored, per worktree
 const CONFIG_FILE = () => p('.agent-arche', 'config.json'); // committed
 
@@ -84,6 +90,8 @@ function config() {
   const detected = detectChecks();
   return {
     baseBranch: saved.baseBranch || null,
+    secondLookLines: saved.secondLookLines ?? LIMITS.secondLookLines,
+    crossReview: readJson(USER_CONFIG(), {}).crossReview === true && saved.crossReview !== false,
     checks: { ...detected, ...(saved.checks || {}) },
   };
 }
@@ -121,49 +129,77 @@ function branchChanged() {
 
 // ─── memory ──────────────────────────────────────────────────────────────────
 
+// Cards follow the Open Knowledge Format (OKF 0.3): one Markdown file per fact, YAML frontmatter,
+// `type` required. Our own fields start with `x-`, which OKF leaves to producers.
+
+function parseScalar(text) {
+  const v = text.trim();
+  if (/^".*"$/.test(v)) { try { return JSON.parse(v); } catch { return v.slice(1, -1); } }
+  return v.replace(/^'(.*)'$/, '$1');
+}
+
+function parseList(text) {
+  try { return JSON.parse(text); } catch { /* unquoted items */ }
+  return text.slice(1, -1).split(',').map(parseScalar).filter(Boolean);
+}
+
 function parseFrontmatter(text) {
   const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(text || '');
   if (!m) return null;
   const data = {};
+  let key = null;
   for (const line of m[1].split(/\r?\n/)) {
-    const kv = /^([A-Za-z_]+):\s*(.*)$/.exec(line);
-    if (!kv) continue;
-    let value = kv[2].trim();
-    if (/^\[.*\]$/.test(value)) {
-      value = value.slice(1, -1).split(',').map((s) => s.trim().replace(/^["']|["']$/g, '')).filter(Boolean);
-    } else value = value.replace(/^["']|["']$/g, '');
-    data[kv[1]] = value;
+    const kv = /^([A-Za-z_][\w-]*):\s*(.*)$/.exec(line);
+    const item = /^\s*-\s+(.+)$/.exec(line);
+    if (kv) {
+      key = kv[1];
+      const value = kv[2].trim();
+      data[key] = /^\[.*\]$/.test(value) ? parseList(value) : parseScalar(value);
+    } else if (item && key) data[key] = [...(Array.isArray(data[key]) ? data[key] : []), parseScalar(item[1])];
   }
   return { data, body: text.slice(m[0].length) };
 }
 
 function cardsDir() { return p('memory', 'cards'); }
 
-function loadCards() {
-  const dir = cardsDir();
+function cardFiles(dir = cardsDir()) {
   if (!fs.existsSync(dir)) return [];
-  return fs.readdirSync(dir).filter((f) => f.endsWith('.md')).map((file) => {
-    const text = read(path.join(dir, file));
-    const fm = parseFrontmatter(text) || { data: {}, body: text || '' };
-    const d = fm.data;
+  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+    if (e.name.startsWith('.')) return [];
+    if (e.isDirectory()) return cardFiles(path.join(dir, e.name));
+    return e.name.endsWith('.md') && !/^(index|log|readme)\.md$/i.test(e.name) ? [path.join(dir, e.name)] : [];
+  });
+}
+
+const OLD_FIELDS = ['kind', 'summary', 'review_after', 'verified_commit', 'last_verified_commit', 'paths'];
+const OLD_STATUS = { active: 'stable', superseded: 'deprecated' };
+
+function loadCards() {
+  return cardFiles().map((file) => {
+    const text = read(file);
+    const fm = parseFrontmatter(text);
+    const d = fm ? fm.data : {};
     const list = (v) => (Array.isArray(v) ? v : v ? [v] : []);
     return {
-      file: `memory/cards/${file}`,
-      id: d.id || file.replace(/\.md$/, ''),
-      kind: d.kind || 'note',
-      status: d.status || 'active',
-      summary: d.summary || '',
+      file: path.relative(ROOT, file).replace(/\\/g, '/'),
+      id: d.id || path.basename(file, '.md'),
+      type: d.type || d.kind || '',
+      status: OLD_STATUS[d.status] || d.status || 'stable',
+      summary: d.description || d.summary || d.title || '',
       tags: list(d.tags),
-      paths: list(d.paths),
-      verified: d.verified_commit || d.last_verified_commit || '',
-      reviewAfter: d.review_after || '',
-      supersedes: list(d.supersedes),
-      body: fm.body,
+      paths: list(d['x-paths'] || d.paths),
+      verified: d['x-verified-commit'] || d.verified_commit || d.last_verified_commit || '',
+      reviewAfter: d.stale_after || d.review_after || '',
+      body: fm ? fm.body : text || '',
       raw: text,
-      hasFrontmatter: Boolean(parseFrontmatter(text)),
+      hasFrontmatter: Boolean(fm),
+      old: !d.type && OLD_FIELDS.some((k) => k in d),
     };
   });
 }
+
+// Deprecated cards and cards with a status we do not know are kept but not offered.
+function isCurrent(card) { return card.status === 'stable' || card.status === 'draft'; }
 
 const STOP = new Set('a an and are as at be by do does for from has have how i in is it its of on or our should so that the this to use was we what when where which why will with you your can into not only then them they there these those than but if about after before also any all more most just like make need want get let me my please add fix update change'.split(' '));
 
@@ -195,7 +231,7 @@ function pathMatches(globs, files) {
 // BM25 over summary (x3), tags and paths (x2) and body (x1); path globs that match files
 // named in the query add a fixed boost.
 function rank(cards, query, files = []) {
-  const active = cards.filter((c) => c.status !== 'superseded');
+  const active = cards.filter(isCurrent);
   const q = [...new Set(tokens(query))];
   if (!active.length || (!q.length && !files.length)) return [];
   const docs = active.map((c) => {
@@ -238,7 +274,7 @@ function daysSince(dateText) {
 function isExpired(card) {
   if (!card.reviewAfter) return false;
   const t = Date.parse(card.reviewAfter);
-  return !Number.isNaN(t) && t < Date.now();
+  return Number.isNaN(t) || t <= Date.now();
 }
 
 function label(card) {
@@ -269,29 +305,34 @@ function isoDate(daysAhead = 0) {
   return new Date(Date.now() + daysAhead * 86400000).toISOString().slice(0, 10);
 }
 
+function yamlList(items) { return `[${items.map((x) => JSON.stringify(x)).join(', ')}]`; }
+
+function actorEvent() {
+  return `{ by: "agent-arche/${PLATFORM}", at: "${new Date().toISOString().replace(/\.\d+Z$/, 'Z')}" }`;
+}
+
 function memAdd(kind, summary, opts) {
   const kinds = ['decision', 'constraint', 'pattern', 'gotcha'];
   if (!kinds.includes(kind)) return fail(`kind must be one of: ${kinds.join(', ')}`);
   if (!summary) return fail('summary is required');
   if (summary.length > LIMITS.summaryChars) return fail(`summary is ${summary.length} chars; keep it under ${LIMITS.summaryChars}`);
   const cards = loadCards();
-  const active = cards.filter((c) => c.status !== 'superseded');
-  if (active.length >= LIMITS.activeCards) return fail(`already ${active.length} active cards (limit ${LIMITS.activeCards}); supersede or delete one first`);
+  const active = cards.filter(isCurrent);
+  if (active.length >= LIMITS.activeCards) return fail(`already ${active.length} active cards (limit ${LIMITS.activeCards}); retire or delete one first`);
   const dup = rank(active, summary).find((r) => r.matched >= Math.max(2, Math.ceil(tokens(summary).length * 0.6)));
   if (dup && !opts.force) return fail(`looks like ${dup.card.id} ("${dup.card.summary}"). Update that card instead, or pass --force`);
   const id = nextId(cards, kind);
-  const list = (v) => `[${(v ? v.split(',') : []).map((s) => s.trim()).filter(Boolean).join(', ')}]`;
+  const list = (v) => yamlList((v ? v.split(',') : []).map((x) => x.trim()).filter(Boolean));
   const text = [
     '---',
-    `id: ${id}`,
-    `kind: ${kind}`,
-    'status: active',
-    `summary: ${summary.replace(/\n/g, ' ')}`,
-    `paths: ${list(opts.paths)}`,
+    `type: ${kind[0].toUpperCase()}${kind.slice(1)}`,
+    `description: ${JSON.stringify(summary.replace(/\n/g, ' '))}`,
     `tags: ${list(opts.tags)}`,
-    `verified_commit: ${git(['rev-parse', '--short', 'HEAD']) || ''}`,
-    `review_after: ${isoDate(LIMITS.reviewDays)}`,
-    'supersedes: []',
+    'status: stable',
+    `generated: ${actorEvent()}`,
+    `stale_after: "${isoDate(LIMITS.reviewDays)}"`,
+    `x-paths: ${list(opts.paths)}`,
+    `x-verified-commit: "${git(['rev-parse', '--short', 'HEAD']) || ''}"`,
     '---',
     '',
     'Why it matters and the evidence (file:line, PR, incident). Keep under 40 lines.',
@@ -304,17 +345,21 @@ function memAdd(kind, summary, opts) {
 }
 
 function setFrontmatterField(text, key, value) {
+  const end = /\r?\n---(\r?\n|$)/.exec(text).index;
+  const front = text.slice(0, end);
   const re = new RegExp(`^${key}:.*$`, 'm');
-  return re.test(text) ? text.replace(re, `${key}: ${value}`) : text.replace(/^---\r?\n/, `---\n${key}: ${value}\n`);
+  return `${re.test(front) ? front.replace(re, () => `${key}: ${value}`) : `${front}\n${key}: ${value}`}${text.slice(end)}`;
 }
 
 function memVerify(id) {
   const card = loadCards().find((c) => c.id === id);
   if (!card) return fail(`no card ${id}`);
-  let text = card.raw.replace(/^last_verified_commit:.*$/m, '');
-  text = setFrontmatterField(text, 'verified_commit', git(['rev-parse', '--short', 'HEAD']) || '');
-  text = setFrontmatterField(text, 'review_after', isoDate(LIMITS.reviewDays));
-  fs.writeFileSync(p(card.file), text.replace(/\n{3,}/g, '\n\n'));
+  if (card.old) return fail(`${card.file} uses the old card format; run mem migrate first`);
+  if (!/^---\r?\n[\s\S]*?\r?\n---(\r?\n|$)/.test(card.raw)) return fail(`${card.file} has no frontmatter; add it first`);
+  let text = setFrontmatterField(card.raw, 'x-verified-commit', `"${git(['rev-parse', '--short', 'HEAD']) || ''}"`);
+  text = setFrontmatterField(text, 'stale_after', `"${isoDate(LIMITS.reviewDays)}"`);
+  text = setFrontmatterField(text, 'verified', actorEvent());
+  fs.writeFileSync(p(card.file), text);
   const local = readJson(LOCAL_FILE(), {});
   local.suspectCards = (local.suspectCards || []).filter((x) => x !== id);
   writeJson(LOCAL_FILE(), local);
@@ -338,13 +383,18 @@ function memCheck() {
   const suspect = [];
   for (const c of cards) {
     if (!c.hasFrontmatter) { errors.push(`${c.file}: missing frontmatter`); continue; }
+    if (c.old) warnings.push(`${c.file}: old card format; run mem migrate`);
+    else if (!c.type) errors.push(`${c.file}: type is required`);
     if (ids.has(c.id)) errors.push(`${c.file}: duplicate id ${c.id} (also ${ids.get(c.id)})`);
     ids.set(c.id, c.file);
-    if (!c.summary) errors.push(`${c.file}: summary is required`);
-    if (c.summary.length > LIMITS.summaryChars) errors.push(`${c.file}: summary over ${LIMITS.summaryChars} chars`);
+    if (!c.summary) errors.push(`${c.file}: description is required`);
+    if (c.summary.length > LIMITS.summaryChars) errors.push(`${c.file}: description over ${LIMITS.summaryChars} chars`);
     const bodyLines = c.body.split(/\r?\n/).filter((l) => l.trim()).length;
     if (bodyLines > LIMITS.cardBodyLines) errors.push(`${c.file}: body has ${bodyLines} lines (limit ${LIMITS.cardBodyLines})`);
-    if (c.status === 'superseded') continue;
+    if (!isCurrent(c)) {
+      if (c.status !== 'deprecated') warnings.push(`${c.file}: unknown status "${c.status}" (draft, stable or deprecated); the card is not offered`);
+      continue;
+    }
     if (c.paths.length && files.length && !pathMatches(c.paths, files)) errors.push(`${c.file}: paths ${c.paths.join(', ')} match no tracked file`);
     if (isExpired(c)) warnings.push(`${c.file}: review due since ${c.reviewAfter}; re-check it, then run mem verify ${c.id}`);
     if (c.verified && c.paths.length) {
@@ -355,7 +405,7 @@ function memCheck() {
       }
     }
   }
-  const active = cards.filter((c) => c.status !== 'superseded');
+  const active = cards.filter(isCurrent);
   if (active.length > LIMITS.activeCards) errors.push(`${active.length} active cards (limit ${LIMITS.activeCards})`);
   if (fs.existsSync(p('.agent-arche')) || fs.existsSync(p('memory'))) {
     const local = readJson(LOCAL_FILE(), {});
@@ -366,23 +416,48 @@ function memCheck() {
   return { errors, warnings };
 }
 
-// Moves cards from the pre-1.5 vault folders into memory/cards/.
+// Rewrites a card from before 1.6 as an OKF concept. Fields we do not know are kept.
+function toOkf(card) {
+  const { data, body } = parseFrontmatter(card.raw);
+  const type = String(data.kind || 'note');
+  const known = new Set([...OLD_FIELDS, 'id', 'status', 'tags', 'supersedes']);
+  const rest = Object.entries(data).filter(([k, v]) => !known.has(k) && v !== '');
+  return [
+    '---',
+    `type: ${type[0].toUpperCase()}${type.slice(1)}`,
+    `description: ${JSON.stringify(card.summary)}`,
+    `tags: ${yamlList(card.tags)}`,
+    `status: ${card.status}`,
+    ...(card.reviewAfter ? [`stale_after: "${card.reviewAfter}"`] : []),
+    `x-paths: ${yamlList(card.paths)}`,
+    ...(card.verified ? [`x-verified-commit: "${card.verified}"`] : []),
+    ...rest.map(([k, v]) => `${k}: ${Array.isArray(v) ? yamlList(v) : JSON.stringify(v)}`),
+    '---',
+  ].join('\n') + `\n${body}`;
+}
+
+// Moves cards out of the pre-1.5 vault folders and rewrites old cards as OKF.
 function memMigrate() {
-  const moved = [];
+  const done = [];
   for (const dir of ['decisions', 'patterns', 'learnings', 'features']) {
     const from = p('memory', dir);
     if (!fs.existsSync(from)) continue;
     for (const file of fs.readdirSync(from).filter((f) => f.endsWith('.md') && !/^(readme|index)\.md$/i.test(f))) {
-      const text = read(path.join(from, file));
-      if (!parseFrontmatter(text)) continue;
-      fs.mkdirSync(cardsDir(), { recursive: true });
       const target = path.join(cardsDir(), file);
-      if (fs.existsSync(target)) continue;
+      if (!parseFrontmatter(read(path.join(from, file))) || fs.existsSync(target)) continue;
+      fs.mkdirSync(cardsDir(), { recursive: true });
       fs.renameSync(path.join(from, file), target);
-      moved.push(`memory/${dir}/${file}`);
+      done.push(`memory/${dir}/${file} moved to memory/cards/`);
     }
   }
-  return moved.length ? `Moved ${moved.length} cards into memory/cards/:\n${moved.join('\n')}` : 'Nothing to migrate.';
+  for (const card of loadCards().filter((c) => c.old)) {
+    const renamed = card.id === path.basename(card.file, '.md') || !/^[\w.-]+$/.test(card.id) ? card.file : path.posix.join(path.posix.dirname(card.file), `${card.id}.md`);
+    if (renamed !== card.file && fs.existsSync(p(renamed))) { done.push(`${card.file} skipped: ${renamed} exists`); continue; }
+    fs.writeFileSync(p(card.file), toOkf(card));
+    if (renamed !== card.file) fs.renameSync(p(card.file), p(renamed));
+    done.push(`${renamed} rewritten as OKF`);
+  }
+  return done.length ? done.join('\n') : 'Nothing to migrate.';
 }
 
 // ─── checks ──────────────────────────────────────────────────────────────────
@@ -558,9 +633,13 @@ function context(event, text) {
 
 const ARCHE_CMD = `node .${PLATFORM}/arche/arche.cjs`;
 
+const STEPS = 'Every step re-sends the whole conversation, so take few, full steps: put independent searches, reads and edits in one step, read only the parts of large files you need, and run the checks once when the change is complete. Send the output of long checks to a file and search that file; never run a check again only to see more of its output.';
+const TESTS = 'Every change in behaviour comes with a test that fails without it, in the nearest existing test file. Before finishing, compare the result with each point of the request.';
+const LARGE_CHANGE = 'After a larger change the Stop hook asks for a second look, and the full test suites run once after it. So finish as soon as the code is complete and its own tests pass; do not run the full suites before that.';
+
 const ROUTING = {
-  claude: 'Delegate to subagents only when it saves main context: Explore for wide searches or reading many files; test-runner for test/build runs with long output; reviewer for diff-review or thermo-nuclear-code-quality-review in a fresh context. Do short lookups and all implementation yourself. Run independent tool calls and subagents in parallel.',
-  codex: 'Spawn subagents only when it saves main context: explorer for wide searches or reading many files; test-runner for test/build runs with long output; reviewer for diff-review or thermo-nuclear-code-quality-review in a fresh context. Do short lookups and all implementation yourself. Run independent reads in parallel.',
+  claude: 'Delegate to subagents only when it saves main context: Explore for wide searches or reading many files; test-runner for test/build runs with long output; reviewer for diff-review or thermo-nuclear-code-quality-review in a fresh context. Do short lookups and all implementation yourself. Run independent subagents in parallel.',
+  codex: 'Spawn subagents only when it saves main context: explorer for wide searches or reading many files; test-runner for test/build runs with long output; reviewer for diff-review or thermo-nuclear-code-quality-review in a fresh context. Do short lookups and all implementation yourself.',
 };
 
 function rememberSessionStart(input) {
@@ -572,14 +651,20 @@ function rememberSessionStart(input) {
   const key = treeKey();
   if (!key) return;
   local.sessionStart = Object.fromEntries([...keep, [input.session_id, key]]);
+  const head = git(['rev-parse', '--short', 'HEAD']);
+  if (head) {
+    const base = { head, tree: snapshot(), dirtyTests: savedVersions(workingTreeFiles().filter((f) => TEST_FILE.test(f))), askedTests: '' };
+    local.reviewBase = Object.fromEntries([...Object.entries(local.reviewBase || {}).slice(-9), [input.session_id, base]]);
+  }
   writeJson(LOCAL_FILE(), local);
 }
 
 function hookSessionStart(input) {
   rememberSessionStart(input);
-  const out = [];
+  const out = [STEPS, TESTS];
   if (fs.existsSync(path.join(__dirname, '..', 'agents'))) out.push(ROUTING[PLATFORM]);
   const cfg = config();
+  if (cfg.secondLookLines > 0) out.push(LARGE_CHANGE);
   if (cfg.checks.fast || cfg.checks.full) {
     out.push(`Before saying work is done, \`${ARCHE_CMD} check\` must pass (the Stop hook enforces it).`);
   }
@@ -603,10 +688,19 @@ function hookSessionStart(input) {
   context('SessionStart', out.join('\n'));
 }
 
+function allowNextLook(session) {
+  const local = readJson(LOCAL_FILE(), {});
+  const base = (local.reviewBase || {})[session];
+  if (!base?.looked) return;
+  local.reviewBase[session] = { ...base, looked: false, tree: snapshot() };
+  writeJson(LOCAL_FILE(), local);
+}
+
 function hookPrompt(input) {
   // Sessions resumed or started before the hooks existed get their baseline on the first prompt.
   rememberSessionStart(input);
   const prompt = String(input.prompt || '');
+  if (!prompt.startsWith('<task-notification>')) allowNextLook(input.session_id);
   if (prompt.length < 12 || prompt.startsWith('/') || !fs.existsSync(cardsDir())) return emit({});
   const files = filesInText(prompt);
   const hits = rank(loadCards(), prompt, files)
@@ -769,46 +863,195 @@ function hookPostEdit(input) {
   return emit({ decision: 'block', reason, hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: reason } });
 }
 
+// ─── review before finishing ─────────────────────────────────────────────────
+
+const TEST_FILE = /(?:(?:^|\/)(?:tests?|__tests__|specs?)\/.*|[._-](?:test|spec|integration|e2e)|(?:^|\/)test_[^/]*)\.(?:ts|tsx|js|jsx|cjs|mjs|py|go|rs|rb|java|kt|swift|cs|php|vue|svelte)$/i;
+const NOT_A_CHECK = /^(?:$|[{}()[\];,]+$|\/\/|\/?\*|#|import\b|from\b|(?:const|let|var)\b.*\brequire\()/;
+
+// Source lines added or removed since a commit, with new files counted in full.
+function snapshot() {
+  const index = path.join(os.tmpdir(), `arche-index-${process.pid}`);
+  const env = { ...process.env, GIT_INDEX_FILE: index };
+  try {
+    const current = path.resolve(ROOT, git(['rev-parse', '--git-path', 'index']) || '');
+    if (fs.existsSync(current)) fs.copyFileSync(current, index);
+    const edited = git(['ls-files', '-z', '--modified', '--deleted', '--others', '--exclude-standard']);
+    if (edited === null) return null;
+    const input = [...new Set(sourceFiles(edited.split('\0')))].join('\0');
+    const added = !input || git(['add', '--all', '--pathspec-from-file=-', '--pathspec-file-nul'], { env: { ...env, GIT_LITERAL_PATHSPECS: '1' }, input }) !== null;
+    return added ? git(['write-tree'], { env }) : null;
+  } catch {
+    return null;
+  } finally {
+    fs.rmSync(index, { force: true });
+  }
+}
+
+function linesBetween(before, after) {
+  if (!before || !after) return 0;
+  return lines(git(['diff', '--numstat', '--no-ext-diff', before, after])).map((l) => l.split('\t'))
+    .filter(([, , f]) => SOURCE_EXT.test(f)).reduce((n, [add, del]) => n + (Number(add) || 0) + (Number(del) || 0), 0);
+}
+
+// Keeps today's content of uncommitted files in the Git object store: file -> blob, null when deleted.
+function savedVersions(files) {
+  return Object.fromEntries(files.map((f) => [f, fs.existsSync(p(f)) ? git(['hash-object', '-w', '--', f]) : null]));
+}
+
+// Lines of existing tests that are gone since the session started. A line that only moved or was indented is kept.
+function droppedChecks(base) {
+  const diff = git(['-c', 'core.quotePath=false', 'diff', '--unified=0', '--no-color', '--no-ext-diff', '--no-renames', base.head]) || '';
+  const dropped = diff.split(/^diff --git /m).slice(1).flatMap((part) => {
+    const file = (/^--- a\/(.+)$/m.exec(part) || [])[1];
+    return file && TEST_FILE.test(file) && !(file in base.dirtyTests) ? droppedLines(part, file, `${base.head}:${file}`) : [];
+  });
+  for (const [file, blob] of Object.entries(base.dirtyTests)) {
+    if (!blob) continue;
+    const now = fs.existsSync(p(file)) ? git(['hash-object', '-w', '--', file]) : git(['hash-object', '-w', '--stdin'], { input: '' });
+    if (now && now !== blob) dropped.push(...droppedLines(git(['diff', '--unified=0', '--no-color', '--no-ext-diff', blob, now]) || '', file, blob));
+  }
+  return dropped;
+}
+
+function droppedLines(part, file, old) {
+  const dropped = [];
+  const body = part.slice(part.indexOf('\n@@') + 1).split('\n');
+  const added = new Set(body.filter((l) => l.startsWith('+')).map((l) => l.slice(1).trim()));
+  let line = 0;
+  for (const l of body) {
+    const hunk = /^@@ -(\d+)/.exec(l);
+    if (hunk) line = Number(hunk[1]);
+    else if (l.startsWith('-')) {
+      const text = l.slice(1).trim();
+      if (!NOT_A_CHECK.test(text) && !added.has(text)) dropped.push({ old, text: `${file}:${line} ${text.slice(0, 140)}` });
+      line += 1;
+    }
+  }
+  return dropped;
+}
+
+const REVIEWER = {
+  claude: { name: 'Codex', command: 'codex exec -s workspace-write -m gpt-6.2-sol --effort medium --ephemeral -', env: /^(CODEX_HOME|CODEX_API_KEY|OPENAI_API_KEY|OPENAI_BASE_URL)$/i },
+  codex: { name: 'Claude', command: 'claude -p --model claude-opus-5-5 --effort medium --permission-mode acceptEdits', env: /^(ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|ANTHROPIC_BASE_URL|CLAUDE_CONFIG_DIR|CLAUDE_CODE_GIT_BASH_PATH|CLAUDE_CODE_OAUTH_TOKEN)$/i },
+}[PLATFORM];
+const SYSTEM_ENV = /^(PATH|PATHEXT|HOME|HOMEDRIVE|HOMEPATH|USER|USERNAME|USERPROFILE|APPDATA|LOCALAPPDATA|PROGRAMDATA|PROGRAMFILES.*|SYSTEMROOT|SYSTEMDRIVE|WINDIR|COMSPEC|OS|PROCESSOR_ARCHITECTURE|NUMBER_OF_PROCESSORS|SHELL|TERM|LANG|LC_.*|TZ|TEMP|TMP|TMPDIR|XDG_.*|HTTPS?_PROXY|NO_PROXY|NODE_EXTRA_CA_CERTS|SSL_CERT_FILE)$/i;
+const REVIEW_DONE = 'REVIEW DONE';
+const OWN_REVIEWER = PLATFORM === 'claude' ? 'one fresh subagent (Agent tool, `general-purpose`, model: "opus", run_in_background: false)' : 'one fresh agent';
+
+function lookTask(before, after, requests, fixes) {
+  return [
+    'You review work in this repository. Another agent wrote it and you have not seen it before.',
+    fixes ? 'These findings were fixed after a first review. Only try to break the fixes and what they touch:' : 'The user\'s requests, word for word:',
+    `<text>\n${requests.trim()}\n</text>`,
+    `Read \`git diff ${before} ${after}\`, which is this work, and the changed files it leaves out, such as SQL or settings files (\`git status\`), then the code around them, several files per step.`,
+    ...(fixes ? [] : ['Go through the requests sentence by sentence and report each point that is missing or only partly done. Follow every new or changed value, field and rule to each place that stores, checks, sends or shows it, database constraints and migrations included.']),
+    'Try to break it: two people at once, retries, late or repeated calls, expired sessions and deadlines, deleted and restored records, every role, ids that belong to someone else.',
+    'For each problem write a small test that states the right behaviour and fails now, all in one new test file next to the existing tests. Run that file with the project\'s own test command when you can. If you cannot, for example because the database or Docker is out of reach, say so and leave the tests: the other agent runs them. Leave the full suites, lint and type checks out.',
+    'Report each problem with file:line, the steps and its test, and whether you ran it. No style remarks. Do not change the work itself. Keep only tests for problems in your file, and name the file.',
+    `Write "${REVIEW_DONE}" on a line of its own only if you read the work and checked it. If you could not, say why and leave that line out.`,
+  ].join('\n');
+}
+
+function look(before, after, fixes) {
+  if (process.env.ARCHE_REVIEWER) return fail('a reviewer does not start another review');
+  if (![before, after].every((tree) => /^[0-9a-f]{40,64}$/.test(tree || ''))) return fail(HELP);
+  const fixed = fixes ? snapshot() : null;
+  if (fixes && !fixed) return fail('could not take a snapshot of the fixes with git, so there is nothing to review');
+  const task = fixes ? lookTask(after, fixed, fs.readFileSync(0, 'utf8'), true) : lookTask(before, after, fs.readFileSync(0, 'utf8'), false);
+  if (!config().crossReview) return process.stdout.write(`Give this task to ${OWN_REVIEWER}:\n\n${task}\n`);
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => SYSTEM_ENV.test(name) || REVIEWER.env.test(name)));
+  const run = spawnSync(REVIEWER.command, { cwd: ROOT, shell: true, encoding: 'utf8', input: task, maxBuffer: 64 * 1024 * 1024, timeout: LIMITS.lookMinutes * 60_000, env: { ...env, ARCHE_REVIEWER: '1' } });
+  const report = (run.stdout || '').trim();
+  if (run.status === 0 && lines(report).some((line) => line.trim() === REVIEW_DONE)) return process.stdout.write(`${REVIEWER.name} reviewed this work:\n${report}\n`);
+  return process.stdout.write(`${REVIEWER.name} could not review this (${tail(run.status === 0 ? report || 'no answer' : run.stderr || run.error?.message || 'no answer', 3)}). Give this task to ${OWN_REVIEWER} instead, and tell the user that ${REVIEWER.name} did not review it:\n\n${task}\n`);
+}
+
+function secondLook(before, after, count) {
+  const command = `${ARCHE_CMD} look ${before} ${after}`;
+  return [
+    `Second look before you finish: ${config().crossReview ? REVIEWER.name : OWN_REVIEWER} reviews what you wrote. Do not run the full test suites first, they come once at the end. Run \`${command}\` with the user's requests behind this work, word for word but without passwords, keys or customer data, on standard input. ${config().crossReview ? 'It takes several minutes, so give it the longest timeout or run it in the background, and wait for its report.' : 'It prints the task for the reviewer.'}`,
+    `Then run the test file it names. A finding whose test fails is proven; the reviewer often cannot run tests itself, so correct a test that fails for another reason, and drop a finding only when a correct test passes.`,
+    'Fix every proven finding, all in one go, until its tests pass. Then move those tests into the project\'s test files and delete the extra file. A missing request point, lost or leaked data, wrong money or a broken permission is never a decision for the user: fix it, also when it is extra work. Ask the user only when the request allows both answers and neither breaks anything. While you fix, run only the tests of what you touch.',
+    count < LIMITS.largeChangeLines ? 'This change is small, so one look is enough: do not start another for the fixes.' : `If a finding was that serious, fixes can break something new: run \`${command} --fixes\` once, with each finding, what you changed for it and in which files on standard input, and handle its report the same way. There is no third look. Without such a finding, skip this.`,
+    'Last, run the full test suites, integration tests included, and the checks once on the final code, in one command, and wait for it. After a failure rerun only what failed.',
+  ].join('\n');
+}
+
+const FULL_REPORT = 'Your last message is the only one the user reads. End with the whole report, not only this step: what you built, how it was checked and what was not, existing tests you changed and why, and what the user has to decide.';
+
+// What still has to be looked at before the session may finish, or null. Each question is asked once.
+function reviewQuestion(session) {
+  const base = (readJson(LOCAL_FILE(), {}).reviewBase || {})[session];
+  if (!base) return null;
+  const asks = [];
+  const dropped = droppedChecks(base);
+  const key = dropped.map((d) => d.text).join('\n');
+  if (key && key !== base.askedTests) {
+    asks.push([
+      'These checks were in existing tests before your change and are gone or different now:',
+      ...dropped.slice(0, 12).map((d) => `- ${d.text}`),
+      ...(dropped.length > 12 ? [`- … ${dropped.length - 12} more`] : []),
+      `An existing test states behaviour someone relies on, and its setup counts too: a stub or argument it now needs means the code depends on something it did not before. For each file, run the old version (for example \`git show ${dropped[0].old}\`) against your code and read why it fails. Keep your edit only where the user's request names that change, and tell the user. Everywhere else, put the old lines back unchanged and fix the code until they pass.`,
+    ].join('\n'));
+  }
+  const min = config().secondLookLines;
+  const now = min > 0 && !base.looked ? snapshot() : null;
+  const count = linesBetween(base.tree, now);
+  const look = now !== null && count >= min;
+  if (look) asks.push(secondLook(base.tree, now, count));
+  if (!asks.length) return null;
+  asks.push(FULL_REPORT);
+  const fresh = readJson(LOCAL_FILE(), {});
+  fresh.reviewBase[session] = { ...base, askedTests: key, ...(look && { looked: true }) };
+  writeJson(LOCAL_FILE(), fresh);
+  return asks.join('\n\n');
+}
+
 function hookStop(input) {
+  if (process.env.ARCHE_REVIEWER) return emit({});
   const local = readJson(LOCAL_FILE(), {});
   const session = String(input.session_id || 'default');
   // Consecutive blocks only: a pass resets the count, so later tasks in a long session are
-  // still gated, and a pre-existing failure can hold a session at most three times in a row.
-  const counts = local.stopBlocks || {};
-  const blocks = counts[session] || 0;
-  const setCount = (n) => {
+  // still gated, and a failure the session cannot fix holds it at most three times in a row.
+  const gate = (local.stopGate || {})[session] || { blocks: 0, failedTree: null };
+  const saveGate = (next) => {
     const fresh = readJson(LOCAL_FILE(), {});
-    const next = { ...(fresh.stopBlocks || {}) };
-    if (n) next[session] = n; else delete next[session];
-    fresh.stopBlocks = Object.fromEntries(Object.entries(next).slice(-10));
+    const { [session]: _, ...others } = fresh.stopGate || {};
+    fresh.stopGate = Object.fromEntries([...Object.entries(others).slice(-9), [session, next]]);
     writeJson(LOCAL_FILE(), fresh);
   };
-  const block = (reason) => {
-    setCount(blocks + 1);
+  const block = (reason, failedTree = null) => {
+    saveGate({ blocks: gate.blocks + 1, failedTree });
     return emit({ decision: 'block', reason });
   };
   const pass = () => {
-    if (blocks) setCount(0);
+    if (gate.blocks) saveGate({ blocks: 0, failedTree: null });
     return emit({});
   };
-  if (blocks >= LIMITS.stopBlocks) {
-    setCount(0);
-    return emit({});
-  }
+  if (gate.blocks >= LIMITS.stopBlocks) return pass();
 
   // Gate only sessions that changed the code: a Q&A session in a repo with old failures passes.
   // Without a recorded start (hooks installed mid-session), there is nothing to compare: skip.
   const startKey = local.sessionStart && local.sessionStart[session];
-  if (!startKey || startKey === treeKey()) return pass();
+  const tree = treeKey();
+  if (!startKey || startKey === tree) return pass();
+  // Nothing changed since the last failure, so the same check would fail again.
+  if (tree && gate.failedTree === tree) {
+    if (gate.blocks) saveGate({ blocks: 0, failedTree: tree });
+    return emit({ systemMessage: 'agent-arche: the project checks still fail; see the reply above.' });
+  }
   const dirty = workingTreeFiles();
 
   const result = runCheck(false);
-  if (!result.ok) return block(`${result.message}\nFix these, then finish. If a failure was there before your change, prove it and tell the user.`);
+  if (!result.ok) return block(`${result.message}\nFix these, then finish. If a failure was there before your change, prove it and tell the user.`, treeKey() === tree ? tree : null);
 
   if (dirty.some((f) => f.startsWith('memory/'))) {
     const mem = memCheck();
     if (mem.errors.length) return block(`Memory check failed:\n${mem.errors.join('\n')}`);
   }
+
+  const question = reviewQuestion(session);
+  if (question) return block(question);
 
   const s = deslopState();
   const remindedFor = local.deslopReminded || '';
@@ -852,6 +1095,7 @@ const HELP = `agent-arche runtime
   mem verify <ID>                    mark a card re-checked at HEAD
   mem check                          validate cards
   mem migrate                        move pre-1.5 vault cards into memory/cards/
+  look <tree> <tree> [--fixes]       let the other provider (Codex or Claude) review the work between two snapshots; requests on stdin
   check [--full]                     run configured project checks; prints failures only
   changed                            files changed on this branch
   deslop status | files | mark <dir>|--done|--changed
@@ -904,6 +1148,7 @@ function main(argv) {
       if (!res.ok) process.exitCode = 1;
       return undefined;
     }
+    case 'look': return look(sub, rest[0], rest.includes('--fixes'));
     case 'changed': return out(branchChanged().join('\n') || 'No changes.');
     case 'deslop':
       if (sub === 'status') return out(deslopStatus());

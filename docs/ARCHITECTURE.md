@@ -36,20 +36,27 @@ flowchart TB
 
 | Event | Claude Code | Codex | Does |
 |---|---|---|---|
-| SessionStart | yes | yes | Routing line, check reminder, manifest, stale-card count, handoff pointer |
+| SessionStart | yes | yes | Two working rules (few full steps; tests and a check against the request), routing line, check reminder, manifest, stale-card count, handoff pointer |
 | UserPromptSubmit | yes | yes | Up to 3 memory summaries, only on a clear match |
 | PreToolUse (shell) | yes | yes | Blocks destructive commands and `.env` reads; push gate |
 | PostToolUse (edits) | yes | yes (`apply_patch`) | Per-file lint when `checks.file` is set |
-| Stop | yes | yes | Fast checks (cached), memory check, one deslop reminder |
+| Stop | yes | yes | Fast checks (cached), test guard, second look, memory check, one deslop reminder |
 | PreCompact | yes | yes | What compaction must keep |
 
 Design rules for hooks:
 
+- Claude hooks start `node` directly (`command` plus `args`), never through a shell: without Git Bash,
+  Windows runs shell hooks in PowerShell, where `$CLAUDE_PROJECT_DIR` is empty.
 - Every hook is one Node process; the runtime exits early when a hook has nothing to do.
+- Rules that must always apply go in the SessionStart text. Agents rarely open a skill for a plainly
+  worded request, so a skill alone does not enforce anything.
 - SessionStart output depends only on files in the repo, so it is identical across sessions and the
   prompt cache holds.
 - The Stop gate runs only for sessions that changed the tree, caches results by a hash of HEAD plus
-  the working-tree diff, and gives up after three blocks so a pre-existing failure cannot trap a session.
+  the working-tree diff, does not repeat a failure when nothing changed since, and gives up after
+  three blocks so a pre-existing failure cannot trap a session.
+- The test guard and the second look only ask; they never block for good. Both compare with the commit the
+  session started on, and leave out edits that were there before it.
 - The safety hook fails closed: a crash denies the command. The other hooks fail open.
 
 ## Subagents

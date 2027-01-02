@@ -109,16 +109,17 @@ Checks are detected from your Makefile (`ci-fast`, else `lint` + `typecheck`; `c
 ```mermaid
 flowchart LR
     MF[memory/manifest.md<br/>≤1200 chars] -->|every session| SS[SessionStart]
-    CARDS[memory/cards/*.md<br/>≤60 active] -->|BM25 + path match| UP[UserPromptSubmit<br/>≤3 one-line hits]
+    CARDS[memory/cards/*.md<br/>OKF, ≤300 current] -->|BM25 + path match| UP[UserPromptSubmit<br/>≤3 one-line hits]
     CARDS -->|on demand| Q[mem query / show]
     GIT[(git history)] -->|code under paths changed| X[card shown as UNVERIFIED]
-    T[review_after date] -->|after 90 days| X
+    T[stale_after date] -->|after 90 days| X
 ```
 
+- Cards follow the [Open Knowledge Format](https://github.com/open-knowledge-format/open-knowledge-format) (OKF 0.3), an open standard, so other tools can read and write them. `mem migrate` converts older cards.
 - Plain markdown in git, reviewed like code. No vector database, no service, no network.
 - Session start loads only the manifest. Cards arrive one line at a time, only when a prompt clearly matches them.
 - Cards expire after 90 days or when the code they describe changes; expired cards show as UNVERIFIED until someone re-checks them.
-- The write gate is enforced, not suggested: size limits, at most 60 active cards, duplicate detection.
+- The write gate is enforced, not suggested: size limits, at most 300 current cards, duplicate detection.
 - Claude's per-user auto memory is off for the project, so both agents read the same reviewed memory.
 
 Details: [docs/MEMORY.md](docs/MEMORY.md).
@@ -143,11 +144,30 @@ Codex notes: trust the project and approve the hooks with `/hooks` (Codex asks a
 What the harness does:
 
 - **Cache-friendly by construction:** fixed session-start text, no per-prompt rule injection, an output style instead of prompt rules.
+- **Fewer, fuller steps:** every step re-sends the conversation, so each session is told to group searches, reads and edits, and to run the checks once at the end.
 - **Less re-reading:** subagents absorb wide searches and long logs; tool and MCP output is capped; compaction keeps decisions and failures and drops re-readable content.
 - **No wasted gates:** checks are cached per working tree, skipped for sessions that changed nothing, and capped at three blocks.
 - **Less rework:** the Stop and push gates catch failures before a reviewer does.
+- **Done means done:** before a session may finish, edits to existing tests have to be justified, and after a larger change a fresh agent that has not seen the work reviews it. It goes through your request and writes a failing test for every problem; the tests stay in your project once the problem is fixed. To have the other provider do it (Codex `gpt-6.2-sol` checks what Claude wrote, Claude Opus checks what Codex wrote), set `"crossReview": true` in `~/.agent-arche/config.json`. Only you can turn it on; a project can only turn it off, with `"crossReview": false` in its `.agent-arche/config.json`. It sends your request and code to both providers, and needs `codex` and `claude` installed and signed in; when the other one cannot review, a fresh agent of the same provider does, and you are told. Your full test suites run once, at the end. In a change of 200 lines or more, serious fixes get one more, smaller look. Expect this to cost more and take longer than a session without it. Set `"secondLookLines": 0` in `.agent-arche/config.json` to turn the second look off.
 
-What is realistic: per task, roughly 2–5× less wall-clock time and 2–4× fewer tokens than an untuned setup, mostly from fewer rework loops and less context noise. The large multiplier is throughput: several cheap, self-checking sessions in parallel worktrees, which is what Orca runs.
+## Test it on your own code
+
+`agent-arche bench` turns commits from your repo into tasks, then lets plain Claude and Claude with agent-arche build each one. The tests from the real commit decide whether the work is right, and neither version ever sees them.
+
+```bash
+npx agent-arche bench find             # commits with enough code and tests
+npx agent-arche bench add <commit>     # checks the commit, creates a request file
+npx agent-arche bench run --tries=2    # both versions, same model and tools
+npx agent-arche bench report
+```
+
+- The first command that needs it creates `.agent-arche/bench/config.json`. Set `setup` (install dependencies), `test` (a list with the program and its arguments; `{file}` is one test file) and `check` (lint and types) for your project. `allow` lists the shell programs a session may use.
+- `add` keeps a commit only if its tests fail on the code before it and pass on the code after it.
+- You write the request. Name every export, route and message the tests rely on; otherwise a good solution fails for using another name.
+- Each session gets a copy of the code without your git history, so the real solution is not in reach. It ignores your personal Claude settings and instructions. On Windows, Claude Code needs Git Bash for this.
+- The agent-arche side keeps the project memory and `.agent-arche/config.json` of that time. Other skills and agents in the repo are left out on both sides.
+- Every session uses your Claude plan or API credit, at most `maxUsd` each. Finished sessions are kept, so an interrupted run continues where it stopped. The finished copies stay in your temp folder so you can read them; `results.jsonl` names each one.
+- Hidden tests miss bugs they do not cover. Read the finished work too; the report says when there are too few tasks to conclude anything.
 
 ## Repository layout
 
@@ -158,9 +178,9 @@ codex/             generated Codex skills + config.toml, hooks.json, agents/
 runtime/arche.cjs  the runtime both platforms install
 memory/            memory template (manifest + cards)
 project/           .agent-arche/ template (config, gitignore)
-bin/               installer CLI
+bin/               installer CLI and the bench command
 scripts/           build-skills.mjs (generates claude/skills and codex/skills)
-test/              runtime and installer tests
+test/              runtime, installer and bench tests
 docs/              architecture, memory, harness contract
 ```
 

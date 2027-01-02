@@ -35,10 +35,10 @@ function setup({ platform = 'claude', home = true, ...settings } = {}) {
   fs.copyFileSync(SOURCE, runtime);
   repo.commit();
   const user = fs.mkdtempSync(path.join(os.tmpdir(), 'arche-user-'));
-  const run = (args, input, cwd = repo.dir) => {
+  const run = (args, input, cwd = repo.dir, env = {}) => {
     const res = spawnSync(process.execPath, [runtime, ...args], {
       cwd, encoding: 'utf8', input: typeof input === 'string' ? input : JSON.stringify(input ?? {}),
-      env: { ...process.env, CLAUDE_PROJECT_DIR: platform === 'claude' ? repo.dir : '', HOME: user, USERPROFILE: user },
+      env: { ...process.env, CLAUDE_PROJECT_DIR: platform === 'claude' ? repo.dir : '', HOME: user, USERPROFILE: user, ...env },
     });
     return { code: res.status, out: res.stdout, err: res.stderr, json: () => JSON.parse(res.stdout || '{}') };
   };
@@ -246,4 +246,31 @@ test('home repo: a project git cannot read is named, and the command still runs'
   assert.match(answer.hookSpecificOutput.additionalContext, /no second look/);
   assert.strictEqual(answer.hookSpecificOutput.permissionDecision, undefined);
   assert.deepStrictEqual(shell(command), {}, 'once');
+});
+
+test('home repo: a push with several -C options is gated in the repository git really uses', () => {
+  const { repo, project, shell, run } = setup();
+  const inner = path.join(project.dir, 'inner');
+  fs.mkdirSync(inner);
+  const git = (...args) => spawnSync('git', ['-c', 'user.email=t@example.com', '-c', 'user.name=t', ...args], { cwd: inner });
+  const settings = JSON.stringify({ checks: { full: 'node -e ""' } });
+  project.write('.gitignore', 'inner/\n');
+  for (const file of ['.agent-arche/config.json', 'inner/.agent-arche/config.json']) project.write(file, settings);
+  for (const dir of ['.agent-arche', 'inner/.agent-arche']) project.write(`${dir}/.gitignore`, 'local.json\n');
+  project.commit();
+  git('init', '-q', '-b', 'main'); git('add', '-A'); git('commit', '-qm', 'x');
+  const push = (...dirs) => shell(`git ${dirs.map((dir) => `-C "${slashes(dir)}"`).join(' ')} push origin main`).hookSpecificOutput?.permissionDecision;
+  assert.strictEqual(run(['--project', project.dir, 'check', '--full'], '').code, 0);
+  assert.strictEqual(push(project.dir), undefined);
+  assert.strictEqual(push(project.dir, 'inner'), 'deny');
+  assert.strictEqual(push(repo.dir, inner), 'deny');
+  assert.strictEqual(push(inner, '..'), undefined);
+});
+
+test('home repo: a starting point without a source snapshot is reported', () => {
+  const { repo, project, run } = setup();
+  const nowhere = path.join(repo.dir, '.agent-arche', 'config.json');
+  const input = { session_id: 's', cwd: repo.dir, tool_name: 'Edit', tool_input: { file_path: path.join(project.dir, 'src', 'a.js') } };
+  const answer = run(['hook', 'pre-tool'], input, repo.dir, { TEMP: nowhere, TMP: nowhere, TMPDIR: nowhere }).json();
+  assert.ok(answer.systemMessage?.includes(project.dir));
 });

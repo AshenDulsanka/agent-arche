@@ -34,6 +34,7 @@ const LIMITS = {
   lookMinutes: 30,
   projectDays: 30,
   followMs: 4000,
+  gateMs: 10000,
   commandPlaces: 300,
 };
 
@@ -78,6 +79,11 @@ const CONFIG_FILE = () => p('.agent-arche', 'config.json'); // committed
 
 let deadline = Infinity;
 const outOfTime = () => Date.now() >= deadline;
+function within(ms, fn) {
+  const before = deadline;
+  deadline = Math.min(before, Date.now() + ms);
+  try { return fn(); } finally { deadline = before; }
+}
 
 function git(args, opts = {}) {
   if (outOfTime()) return null;
@@ -766,8 +772,8 @@ function forgetOldProjects() {
 
 function followProject(session) {
   const start = startingPoint();
-  const ready = start && !outOfTime();
-  const state = ready ? { root: ROOT, sessionStart: { [session]: start.key }, reviewBase: start.base ? { [session]: start.base } : {} } : { root: ROOT };
+  const ready = Boolean(start?.base?.tree) && !outOfTime();
+  const state = ready ? { root: ROOT, sessionStart: { [session]: start.key }, reviewBase: { [session]: start.base } } : { root: ROOT };
   const file = SESSION_FILE(session);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   try {
@@ -778,7 +784,7 @@ function followProject(session) {
   }
   const manifest = read(p('memory', 'manifest.md'));
   return {
-    warning: ready ? '' : `agent-arche could not read ${ROOT} in time, so this session gets no second look and no test guard there.`,
+    warning: ready ? '' : `agent-arche could not take a full starting point of ${ROOT}, so this session gets no second look and no test guard there.`,
     note: manifest ? `Memory of ${ROOT}:\n${manifest.trim().slice(0, LIMITS.manifestChars)}\nMore: \`${archeCmd()} mem query "<task>"\`.` : '',
   };
 }
@@ -786,12 +792,9 @@ function followProject(session) {
 function followProjects(session, roots) {
   const fresh = [...roots].filter((root) => root !== HOME && inProject(root, () => !fs.existsSync(SESSION_FILE(session))));
   const results = [];
-  deadline = Date.now() + LIMITS.followMs;
-  try {
+  within(LIMITS.followMs, () => {
     while (fresh.length && !outOfTime()) results.push(inProject(fresh.shift(), () => followProject(session)));
-  } finally {
-    deadline = Infinity;
-  }
+  });
   const late = fresh.length ? `agent-arche had no time to follow: ${fresh.join(', ')}. Name fewer project folders in one command before you change them.` : '';
   return {
     warning: [...results.map((result) => result.warning), late].filter(Boolean).join('\n'),
@@ -830,7 +833,7 @@ function commandPlaces(command, cwd) {
     if (places.size < LIMITS.commandPlaces) at.forEach((place) => places.add(place));
     const start = found.findIndex((word) => CHANGE_DIR.test(word));
     if (start >= 0 && start <= 1 && at[start + 1]) dir = at[found[start + 1].startsWith('-') ? start + 2 : start + 1] || dir;
-    if (PUSH_CMD.test(segment)) pushDirs.push(found.includes('-C') ? at[found.indexOf('-C') + 1] : dir);
+    if (PUSH_CMD.test(segment)) pushDirs.push(found.slice(0, found.indexOf('push')).reduce((from, word, i) => (word === '-C' ? path.resolve(from, nativePath(found[i + 1])) : from), dir));
   }
   return { places: [...places], pushDirs };
 }
@@ -1031,6 +1034,7 @@ const SHELL_TOOL = /^(Bash|PowerShell|shell|exec_command|local_shell|unified_exe
 function pushProblem() {
   if (!config().checks.full) return null;
   const changes = trackedChanges();
+  if (outOfTime()) return 'git took too long to answer, so the push gate could not check this project. Try again.';
   if (changes === null || changes.length) return 'uncommitted changes. Commit or stash them, then run the full check, so the gate checks exactly what is pushed.';
   if (readJson(LOCAL_FILE(), {}).pushPassedHead === git(['rev-parse', 'HEAD'])) return null;
   return `the local CI gate has not passed on this commit. Run \`${archeCmd()} check --full\` and fix every failure first.`;
@@ -1074,12 +1078,16 @@ function hookPreTool(input) {
   const { places, pushDirs } = commandPlaces(command, cwd);
   if (PUSH_CMD.test(command)) {
     const targets = HOME ? [...new Set((pushDirs.length ? pushDirs : [cwd]).map((dir) => projectAt(dir) || ROOT))] : [ROOT];
-    for (const root of targets) {
-      const problem = inProject(root, pushProblem);
-      if (problem) return deny(targets.length > 1 ? `in ${root}: ${problem}` : problem);
-    }
+    const problem = within(LIMITS.gateMs, () => {
+      for (const root of targets) {
+        const found = inProject(root, pushProblem);
+        if (found) return targets.length > 1 ? `in ${root}: ${found}` : found;
+      }
+      return null;
+    });
+    if (problem) return deny(problem);
   }
-  const question = lookBeforeHandover(command, input.session_id);
+  const question = within(LIMITS.gateMs, () => lookBeforeHandover(command, input.session_id));
   if (question) return deny(question);
   return tell(followTool(input, command, places));
 }

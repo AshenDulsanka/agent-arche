@@ -52,6 +52,7 @@ function writeJson(file, value) {
 }
 
 const STATE_FILE = () => p('.agent-arche', 'state.json');   // committed
+const USER_CONFIG = () => path.join(os.homedir(), '.agent-arche', 'config.json');
 const LOCAL_FILE = () => p('.agent-arche', 'local.json');   // gitignored, per worktree
 const CONFIG_FILE = () => p('.agent-arche', 'config.json'); // committed
 
@@ -90,6 +91,7 @@ function config() {
   return {
     baseBranch: saved.baseBranch || null,
     secondLookLines: saved.secondLookLines ?? LIMITS.secondLookLines,
+    crossReview: (saved.crossReview ?? readJson(USER_CONFIG(), {}).crossReview) === true,
     checks: { ...detected, ...(saved.checks || {}) },
   };
 }
@@ -929,9 +931,11 @@ function droppedLines(part, file, old) {
 }
 
 const REVIEWER = {
-  claude: { name: 'Codex', command: 'codex exec -s workspace-write -m gpt-6.2-sol --effort medium --ephemeral -' },
-  codex: { name: 'Claude', command: 'claude -p --model claude-opus-5-5 --effort medium --permission-mode acceptEdits' },
+  claude: { name: 'Codex', command: 'codex exec -s workspace-write -m gpt-6.2-sol --effort medium --ephemeral -', env: /^(CODEX_|OPENAI_)/i },
+  codex: { name: 'Claude', command: 'claude -p --model claude-opus-5-5 --effort medium --permission-mode acceptEdits', env: /^(ANTHROPIC_|CLAUDE_CONFIG_DIR$|CLAUDE_CODE_GIT_BASH_PATH$|CLAUDE_CODE_OAUTH_TOKEN$)/i },
 }[PLATFORM];
+const SYSTEM_ENV = /^(PATH|PATHEXT|HOME|HOMEDRIVE|HOMEPATH|USER|USERNAME|USERPROFILE|APPDATA|LOCALAPPDATA|PROGRAMDATA|PROGRAMFILES.*|SYSTEMROOT|SYSTEMDRIVE|WINDIR|COMSPEC|OS|PROCESSOR_ARCHITECTURE|NUMBER_OF_PROCESSORS|SHELL|TERM|LANG|LC_.*|TZ|TEMP|TMP|TMPDIR|XDG_.*|HTTPS?_PROXY|NO_PROXY|NODE_EXTRA_CA_CERTS|SSL_CERT_FILE)$/i;
+const REVIEW_DONE = 'REVIEW DONE';
 const OWN_REVIEWER = PLATFORM === 'claude' ? 'one fresh subagent (Agent tool, `general-purpose`, model: "opus", run_in_background: false)' : 'one fresh agent';
 
 function lookTask(before, after, requests, fixes) {
@@ -944,23 +948,27 @@ function lookTask(before, after, requests, fixes) {
     'Try to break it: two people at once, retries, late or repeated calls, expired sessions and deadlines, deleted and restored records, every role, ids that belong to someone else.',
     'For each problem write a small test that states the right behaviour and fails now, all in one new test file next to the existing tests. Run that file with the project\'s own test command when you can. If you cannot, for example because the database or Docker is out of reach, say so and leave the tests: the other agent runs them. Leave the full suites, lint and type checks out.',
     'Report each problem with file:line, the steps and its test, and whether you ran it. No style remarks. Do not change the work itself. Keep only tests for problems in your file, and name the file.',
+    `Write "${REVIEW_DONE}" on a line of its own only if you read the work and checked it. If you could not, say why and leave that line out.`,
   ].join('\n');
 }
 
 function look(before, after, fixes) {
   if (process.env.ARCHE_REVIEWER) return fail('a reviewer does not start another review');
   if (![before, after].every((tree) => /^[0-9a-f]{40,64}$/.test(tree || ''))) return fail(HELP);
-  const task = lookTask(before, after, fs.readFileSync(0, 'utf8'), fixes);
-  const run = spawnSync(REVIEWER.command, { cwd: ROOT, shell: true, encoding: 'utf8', input: task, maxBuffer: 64 * 1024 * 1024, timeout: LIMITS.lookMinutes * 60_000, env: { ...process.env, ARCHE_REVIEWER: '1' } });
-  if (run.status === 0 && run.stdout.trim()) return process.stdout.write(`${REVIEWER.name} reviewed this work:\n${run.stdout.trim()}\n`);
-  return process.stdout.write(`${REVIEWER.name} could not review this (${tail(run.stderr || run.error?.message || 'no answer', 3)}). Give this task to ${OWN_REVIEWER} instead, and tell the user that ${REVIEWER.name} did not review it:\n\n${task}\n`);
+  const task = fixes ? lookTask(after, snapshot(), fs.readFileSync(0, 'utf8'), true) : lookTask(before, after, fs.readFileSync(0, 'utf8'), false);
+  if (!config().crossReview) return process.stdout.write(`Give this task to ${OWN_REVIEWER}:\n\n${task}\n`);
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => SYSTEM_ENV.test(name) || REVIEWER.env.test(name)));
+  const run = spawnSync(REVIEWER.command, { cwd: ROOT, shell: true, encoding: 'utf8', input: task, maxBuffer: 64 * 1024 * 1024, timeout: LIMITS.lookMinutes * 60_000, env: { ...env, ARCHE_REVIEWER: '1' } });
+  const report = (run.stdout || '').trim();
+  if (run.status === 0 && lines(report).some((line) => line.trim() === REVIEW_DONE)) return process.stdout.write(`${REVIEWER.name} reviewed this work:\n${report}\n`);
+  return process.stdout.write(`${REVIEWER.name} could not review this (${tail(run.status === 0 ? report || 'no answer' : run.stderr || run.error?.message || 'no answer', 3)}). Give this task to ${OWN_REVIEWER} instead, and tell the user that ${REVIEWER.name} did not review it:\n\n${task}\n`);
 }
 
 function secondLook(before, after, count) {
   const command = `${ARCHE_CMD} look ${before} ${after}`;
   return [
-    `Second look before you finish: ${REVIEWER.name} reviews what you wrote. Do not run the full test suites first, they come once at the end. Run \`${command}\` with the user's requests behind this work, word for word, on standard input. It takes several minutes, so give it the longest timeout or run it in the background, and wait for its report.`,
-    `Then run the test file it names. A finding whose test fails is proven; ${REVIEWER.name} often cannot run tests itself, so correct a test that fails for another reason, and drop a finding only when a correct test passes.`,
+    `Second look before you finish: ${config().crossReview ? REVIEWER.name : OWN_REVIEWER} reviews what you wrote. Do not run the full test suites first, they come once at the end. Run \`${command}\` with the user's requests behind this work, word for word but without passwords, keys or customer data, on standard input. ${config().crossReview ? 'It takes several minutes, so give it the longest timeout or run it in the background, and wait for its report.' : 'It prints the task for the reviewer.'}`,
+    `Then run the test file it names. A finding whose test fails is proven; the reviewer often cannot run tests itself, so correct a test that fails for another reason, and drop a finding only when a correct test passes.`,
     'Fix every proven finding, all in one go, until its tests pass. Then move those tests into the project\'s test files and delete the extra file. A missing request point, lost or leaked data, wrong money or a broken permission is never a decision for the user: fix it, also when it is extra work. Ask the user only when the request allows both answers and neither breaks anything. While you fix, run only the tests of what you touch.',
     count < LIMITS.largeChangeLines ? 'This change is small, so one look is enough: do not start another for the fixes.' : `If a finding was that serious, fixes can break something new: run \`${command} --fixes\` once, with each finding, what you changed for it and in which files on standard input, and handle its report the same way. There is no third look. Without such a finding, skip this.`,
     'Last, run the full test suites, integration tests included, and the checks once on the final code, in one command, and wait for it. After a failure rerun only what failed.',

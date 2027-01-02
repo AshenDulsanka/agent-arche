@@ -16,6 +16,7 @@ One Node script with no dependencies, installed at `.claude/arche/arche.cjs` (Cl
 | `mem verify <ID>` | Marks a card re-verified at HEAD |
 | `mem check` | Validates cards (fields, size, expiry, dead paths, drift) |
 | `check [--full]` | Runs the project's configured checks (`fast` by default, `full` with `--full`); prints only failures |
+| `--project <folder> <command>` | Runs a command above for another project (home repo installs) |
 | `changed` | Files changed on this branch: merge-base with the base branch plus working tree |
 | `deslop status` | `pending`, `in-progress <done dirs>`, or `done <baselineCommit>` |
 | `deslop files` | Files to clean now: the next directory during the first pass, or files changed since the baseline afterwards |
@@ -30,6 +31,15 @@ One Node script with no dependencies, installed at `.claude/arche/arche.cjs` (Cl
 | `memory/manifest.md` | yes | Project overview, at most ~250 tokens |
 | `memory/cards/<ID>.md` | yes | One durable fact per card |
 | `.agent-arche/handoff.md` | no (gitignored) | Short-lived continuation notes |
+
+`home: true` in the config (set by `install --home`) makes the hooks follow every git project the session
+changes. Their messages then name the project and give commands as
+`node "<home>/.claude/arche/arche.cjs" --project "<folder>" <command>`. Local state per project and session is in
+`<home>/.agent-arche/projects/` and is deleted after 30 days without use.
+
+`reviewBefore: ["text"]` holds back a shell command that contains one of these texts until the second look for the
+session's work is done: the other provider's review finished, or the report of the fresh agent was recorded with
+`look <tree> <tree> --done`. Commands that only read or print, such as `echo` or `grep` with that text, are never held back.
 
 ## Hooks (installed by the hooks scopes)
 

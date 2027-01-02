@@ -11,15 +11,15 @@
     "UserPromptSubmit": [
       {
         "hooks": [
-          { "type": "command", "command": "node \"$(git rev-parse --show-toplevel)/.codex/arche/arche.cjs\" hook prompt", "commandWindows": "node .codex/arche/arche.cjs hook prompt", "timeout": 5, "additionalContextLimit": 400 }
+          { "type": "command", "command": "node \"$(git rev-parse --show-toplevel)/.codex/arche/arche.cjs\" hook prompt", "commandWindows": "node .codex/arche/arche.cjs hook prompt", "timeout": 15, "additionalContextLimit": 400 }
         ]
       }
     ],
     "PreToolUse": [
       {
-        "matcher": "Bash|shell|exec_command|local_shell|unified_exec",
+        "matcher": "Bash|shell|exec_command|local_shell|unified_exec|apply_patch|Edit|Write",
         "hooks": [
-          { "type": "command", "command": "node \"$(git rev-parse --show-toplevel)/.codex/arche/arche.cjs\" hook pre-tool", "commandWindows": "node .codex/arche/arche.cjs hook pre-tool", "timeout": 10, "statusMessage": "Checking command safety" }
+          { "type": "command", "command": "node \"$(git rev-parse --show-toplevel)/.codex/arche/arche.cjs\" hook pre-tool", "commandWindows": "node .codex/arche/arche.cjs hook pre-tool", "timeout": 30, "statusMessage": "Checking command safety" }
         ]
       }
     ],

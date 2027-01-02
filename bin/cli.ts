@@ -20,6 +20,7 @@ Options
   --skills-hooks          Skills plus hooks and the runtime
   --skills-memory         Skills, hooks, runtime and project memory (recommended)
   --subagents             Everything plus cheap explore, test-runner and reviewer subagents
+  --home                  Home repo: hooks only, and they follow every project you change from it
   --project-type=<type>   full-stack, backend, frontend, or general
   --project-stage=<type>  established or greenfield
   --select-skills=a,b     Install an explicit comma-separated skill set
@@ -34,6 +35,7 @@ Examples
   npx agent-arche --platform=claude --skills-memory --yes
   npx agent-arche --platform=codex --subagents --project-type=backend --yes
   npx agent-arche --platform=claude --skills-only --select-skills=implement,design,git
+  npx agent-arche --platform=claude --home --yes
   npx agent-arche update --platform=codex
 
 Source
@@ -55,6 +57,7 @@ const knownFlags = new Set([
   "--skills-memory",
   "--subagents",
   "--all-skills",
+  "--home",
   "--no-init",
 ]);
 const unknownFlag = args.find((arg) => (
@@ -69,6 +72,7 @@ const scopeFlags = ["--skills-only", "--skills-hooks", "--skills-memory", "--sub
   .filter((flag) => args.includes(flag));
 
 function requestedScope(): InstallScope | undefined {
+  if (args.includes("--home") && scopeFlags.length === 0) return "skills-hooks";
   if (args.includes("--skills-only")) return "skills";
   if (args.includes("--skills-hooks")) return "skills-hooks";
   if (args.includes("--skills-memory")) return "skills-memory";
@@ -85,6 +89,7 @@ function requestedPlatform(): Platform | undefined {
 
 function requestedSkills(): string[] | undefined {
   const explicit = args.find((arg) => arg.startsWith("--select-skills="));
+  if (!explicit && args.includes("--home")) return args.includes("--all-skills") ? ["*"] : [];
   if (!explicit) return args.includes("--all-skills") ? ["*"] : undefined;
   return explicit.slice("--select-skills=".length).split(",").map((skill) => skill.trim()).filter(Boolean);
 }
@@ -125,6 +130,9 @@ if (args.includes("--version") || args.includes("-v")) {
   console.error(`Choose one install scope, not: ${scopeFlags.join(", ")}`);
   console.error("Run npx agent-arche --help for usage.");
   process.exitCode = 1;
+} else if (args.includes("--home") && args.includes("--skills-only")) {
+  console.error("--home needs the hooks, so it cannot be used with --skills-only.");
+  process.exitCode = 1;
 } else if (command !== "install" && command !== "update") {
   console.error(`Unknown command: ${command}`);
   console.error("Run npx agent-arche --help for usage.");
@@ -138,6 +146,7 @@ if (args.includes("--version") || args.includes("-v")) {
     projectType: requestedProjectType(),
     projectStage: requestedProjectStage(),
     selectedSkills: requestedSkills(),
+    home: args.includes("--home"),
     init: !args.includes("--no-init"),
   })).then(
     (code) => {

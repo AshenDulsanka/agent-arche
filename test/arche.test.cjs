@@ -69,8 +69,8 @@ test('secret reads are blocked but examples are allowed', () => {
 });
 
 test('push detection covers git options', () => {
-  for (const c of ['git push', 'git -C . push origin x', 'git -c a=b push', 'gh pr create --fill']) assert.ok(PUSH_CMD.test(c), c);
-  assert.ok(!PUSH_CMD.test('git pull'));
+  for (const c of ['git push', 'git -C . push origin x', 'git --no-pager push', 'git --git-dir "a b" -p push', 'git -c a=b push', 'git -C "C:/my shop" push', "git -C '/my shop' push origin x", 'gh pr create --fill']) assert.ok(PUSH_CMD.test(c), c);
+  for (const c of ['git pull', 'git stash push', 'git --no-pager log push']) assert.ok(!PUSH_CMD.test(c), c);
 });
 
 test('glob and file extraction', () => {

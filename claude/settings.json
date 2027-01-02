@@ -21,22 +21,22 @@
       {
         "matcher": "startup|clear|compact",
         "hooks": [
-          { "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/.claude/arche/arche.cjs\" hook session-start", "timeout": 10 }
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/.claude/arche/arche.cjs", "hook", "session-start"], "timeout": 10 }
         ]
       }
     ],
     "UserPromptSubmit": [
       {
         "hooks": [
-          { "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/.claude/arche/arche.cjs\" hook prompt", "timeout": 5 }
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/.claude/arche/arche.cjs", "hook", "prompt"], "timeout": 15 }
         ]
       }
     ],
     "PreToolUse": [
       {
-        "matcher": "Bash|PowerShell",
+        "matcher": "Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit",
         "hooks": [
-          { "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/.claude/arche/arche.cjs\" hook pre-tool", "timeout": 10, "onFailure": "block" }
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/.claude/arche/arche.cjs", "hook", "pre-tool"], "timeout": 30, "onFailure": "block" }
         ]
       }
     ],
@@ -44,21 +44,21 @@
       {
         "matcher": "Edit|Write|MultiEdit",
         "hooks": [
-          { "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/.claude/arche/arche.cjs\" hook post-edit", "timeout": 120 }
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/.claude/arche/arche.cjs", "hook", "post-edit"], "timeout": 120 }
         ]
       }
     ],
     "Stop": [
       {
         "hooks": [
-          { "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/.claude/arche/arche.cjs\" hook stop", "timeout": 900, "statusMessage": "Running project checks" }
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/.claude/arche/arche.cjs", "hook", "stop"], "timeout": 900, "statusMessage": "Running project checks" }
         ]
       }
     ],
     "PreCompact": [
       {
         "hooks": [
-          { "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/.claude/arche/arche.cjs\" hook pre-compact", "timeout": 5 }
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/.claude/arche/arche.cjs", "hook", "pre-compact"], "timeout": 5 }
         ]
       }
     ]

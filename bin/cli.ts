@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { runApp } from "./App.js";
+import { benchCommand } from "./lib/bench.js";
 import { readPackageJson } from "./lib/utils.js";
 import type { InstallScope, Platform, ProjectStage, ProjectType } from "./lib/constants.js";
 
@@ -11,6 +12,7 @@ agent-arche - Lean skills, hooks, memory and cheap subagents for Claude Code and
 Usage
   npx agent-arche [install] [options]
   npx agent-arche update [options]
+  npx agent-arche bench    Compare plain Claude with agent-arche on your own git history
 
 Options
   --platform=<agent>      claude or codex
@@ -18,6 +20,7 @@ Options
   --skills-hooks          Skills plus hooks and the runtime
   --skills-memory         Skills, hooks, runtime and project memory (recommended)
   --subagents             Everything plus cheap explore, test-runner and reviewer subagents
+  --home                  Home repo: hooks only, and they follow every project you change from it
   --project-type=<type>   full-stack, backend, frontend, or general
   --project-stage=<type>  established or greenfield
   --select-skills=a,b     Install an explicit comma-separated skill set
@@ -32,6 +35,7 @@ Examples
   npx agent-arche --platform=claude --skills-memory --yes
   npx agent-arche --platform=codex --subagents --project-type=backend --yes
   npx agent-arche --platform=claude --skills-only --select-skills=implement,design,git
+  npx agent-arche --platform=claude --home --yes
   npx agent-arche update --platform=codex
 
 Source
@@ -53,6 +57,7 @@ const knownFlags = new Set([
   "--skills-memory",
   "--subagents",
   "--all-skills",
+  "--home",
   "--no-init",
 ]);
 const unknownFlag = args.find((arg) => (
@@ -105,6 +110,16 @@ if (args.includes("--version") || args.includes("-v")) {
   console.log(readPackageJson().version);
 } else if (args.includes("--help") || args.includes("-h") || command === "help") {
   showHelp();
+} else if (command === "bench") {
+  benchCommand(args.slice(args.indexOf("bench") + 1)).then(
+    (code) => {
+      process.exitCode = code;
+    },
+    (error: unknown) => {
+      console.error(error instanceof Error ? error.message : String(error));
+      process.exitCode = 1;
+    },
+  );
 } else if (unknownFlag) {
   console.error(`Unknown option: ${unknownFlag}`);
   console.error("Run npx agent-arche --help for usage.");
@@ -112,6 +127,9 @@ if (args.includes("--version") || args.includes("-v")) {
 } else if (scopeFlags.length > 1) {
   console.error(`Choose one install scope, not: ${scopeFlags.join(", ")}`);
   console.error("Run npx agent-arche --help for usage.");
+  process.exitCode = 1;
+} else if (args.includes("--home") && args.includes("--skills-only")) {
+  console.error("--home needs the hooks, so it cannot be used with --skills-only.");
   process.exitCode = 1;
 } else if (command !== "install" && command !== "update") {
   console.error(`Unknown command: ${command}`);
@@ -126,6 +144,7 @@ if (args.includes("--version") || args.includes("-v")) {
     projectType: requestedProjectType(),
     projectStage: requestedProjectStage(),
     selectedSkills: requestedSkills(),
+    home: args.includes("--home"),
     init: !args.includes("--no-init"),
   })).then(
     (code) => {

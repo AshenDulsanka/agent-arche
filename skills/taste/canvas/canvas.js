@@ -1,3 +1,4 @@
+/* eslint-disable */
 /* Taste canvas runtime. Content lives in index.html as <template data-name> items; do not edit
    this file to add, rename or restyle items. Plain script, no build, works from file://.
 

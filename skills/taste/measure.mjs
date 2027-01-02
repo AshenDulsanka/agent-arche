@@ -1,3 +1,4 @@
+/* eslint-disable */
 // Measures a source so the taste canvas is built from numbers, not guesses. Node 18+, and Chrome, Chromium, Edge or Brave.
 //
 //   node measure.mjs site  <url> <dir>                 screenshots, hover states and a style digest

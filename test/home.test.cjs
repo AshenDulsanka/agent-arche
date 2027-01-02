@@ -195,3 +195,55 @@ test('without home, other projects are never followed', () => {
   project.write('src/new.js', code(60));
   assert.deepStrictEqual(hook('stop'), {});
 });
+
+test('home repo: every push in a command has to pass the gate of its own project', () => {
+  const { project, shell } = setup();
+  const other = gitRepo('other');
+  other.commit();
+  project.write('.agent-arche/config.json', JSON.stringify({ checks: { full: 'node -e ""' } }));
+  project.commit();
+  const pushes = [project, other].map(({ dir }) => `git -C "${slashes(dir)}" push origin main`);
+  for (const command of [pushes.join(' && '), pushes.reverse().join('; ')]) {
+    assert.match(shell(command).hookSpecificOutput.permissionDecisionReason, /has not passed on this commit/, command);
+  }
+});
+
+test('home repo: the folder a tool runs in and every file a patch names are followed', () => {
+  const inputs = (dir) => [
+    { tool_name: 'exec_command', tool_input: { cmd: 'node build.js', workdir: dir } },
+    { tool_name: 'apply_patch', tool_input: { input: `*** Begin Patch\n*** Delete File: ${path.join(dir, 'src', 'a.js')}\n*** End Patch` } },
+    { tool_name: 'apply_patch', tool_input: { input: `*** Begin Patch\n*** Update File: notes.md\n*** Move to: ${path.join(dir, 'notes.md')}\n*** End Patch` } },
+  ];
+  for (const index of [0, 1, 2]) {
+    const { project, hook } = setup({ platform: 'codex' });
+    hook('pre-tool', inputs(project.dir)[index]);
+    project.write('src/new.js', code(60));
+    assert.strictEqual(hook('stop').decision, 'block', `input ${index}`);
+  }
+});
+
+test('home repo: chats in the same project keep their own state, and a later start does not move an earlier one', () => {
+  const { repo, project, hook, edit } = setup();
+  const file = path.join(project.dir, 'src', 'new.js');
+  const states = () => fs.readdirSync(path.join(repo.dir, '.agent-arche', 'projects'), { recursive: true }).filter((name) => name.endsWith('.json')).sort();
+  edit(file);
+  const first = states();
+  edit(file, { session_id: 'other' });
+  assert.strictEqual(states().length, first.length + 1);
+  project.write('src/new.js', code(60));
+  edit(file);
+  assert.strictEqual(hook('stop').decision, 'block');
+  assert.strictEqual(hook('stop', { session_id: 'other' }).decision, 'block');
+  assert.deepStrictEqual(hook('stop'), {});
+});
+
+test('home repo: a project git cannot read is named, and the command still runs', () => {
+  const { project, shell } = setup();
+  fs.writeFileSync(path.join(project.dir, '.git', 'HEAD'), 'broken');
+  const command = `cd "${slashes(project.dir)}" && node build.js`;
+  const answer = shell(command);
+  assert.ok(answer.systemMessage.includes(project.dir));
+  assert.match(answer.hookSpecificOutput.additionalContext, /no second look/);
+  assert.strictEqual(answer.hookSpecificOutput.permissionDecision, undefined);
+  assert.deepStrictEqual(shell(command), {}, 'once');
+});

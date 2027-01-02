@@ -76,8 +76,13 @@ const USER_CONFIG = () => path.join(os.homedir(), '.agent-arche', 'config.json')
 const LOCAL_FILE = () => (inOtherProject() ? path.join(HOME, '.agent-arche', 'projects', `${shortHash(ROOT)}.json`) : p('.agent-arche', 'local.json'));
 const CONFIG_FILE = () => p('.agent-arche', 'config.json'); // committed
 
+let deadline = Infinity;
+const outOfTime = () => Date.now() >= deadline;
+
 function git(args, opts = {}) {
-  const res = spawnSync('git', args, { cwd: ROOT, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...opts });
+  if (outOfTime()) return null;
+  const limit = deadline === Infinity ? {} : { timeout: Math.max(1, deadline - Date.now()) };
+  const res = spawnSync('git', args, { cwd: ROOT, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...limit, ...opts });
   return res.status === 0 ? res.stdout.replace(/\s+$/, '') : null;
 }
 
@@ -542,6 +547,7 @@ function treeKey() {
   if (head === null || diff === null || untrackedRaw === null) return null;
   const hash = crypto.createHash('sha1').update(head).update('\0').update(diff);
   for (const f of untrackedRaw.split('\0').filter(Boolean)) {
+    if (outOfTime()) return null;
     hash.update(`\0${f}\0`);
     try { hash.update(fs.readFileSync(p(f))); } catch { hash.update('missing'); }
   }
@@ -739,13 +745,14 @@ function inProject(root, fn) {
 }
 
 const sessionDir = (session) => path.join(HOME, '.agent-arche', 'projects', `session-${shortHash(String(session || 'default'))}`);
+const SESSION_FILE = (session) => (HOME ? path.join(sessionDir(session), `${shortHash(ROOT)}.json`) : LOCAL_FILE());
 
 function sessionRoots(session) {
   if (!HOME) return [ROOT];
   let names = [];
   try { names = fs.readdirSync(sessionDir(session)).sort(); } catch { return [HOME]; }
   const roots = names.map((name) => readJson(path.join(sessionDir(session), name), {}).root);
-  return [HOME, ...roots.filter((root) => root && fs.existsSync(path.join(root, '.git')))];
+  return [HOME, ...roots.filter((root) => root && root !== HOME && fs.existsSync(path.join(root, '.git')))];
 }
 
 function forgetOldProjects() {
@@ -757,21 +764,39 @@ function forgetOldProjects() {
   }
 }
 
-function followProjects(input, roots) {
-  const started = Date.now();
-  const notes = [];
-  for (const root of roots) {
-    const file = path.join(sessionDir(input.session_id), `${shortHash(root)}.json`);
-    if (root === HOME || fs.existsSync(file)) continue;
-    if (Date.now() - started > LIMITS.followMs) break;
-    inProject(root, () => {
-      rememberSessionStart(input);
-      const manifest = read(p('memory', 'manifest.md'));
-      if (manifest) notes.push(`Memory of ${root}:\n${manifest.trim().slice(0, LIMITS.manifestChars)}\nMore: \`${archeCmd()} mem query "<task>"\`.`);
-    });
-    writeJson(file, { root });
+function followProject(session) {
+  const start = startingPoint();
+  const ready = start && !outOfTime();
+  const state = ready ? { root: ROOT, sessionStart: { [session]: start.key }, reviewBase: start.base ? { [session]: start.base } : {} } : { root: ROOT };
+  const file = SESSION_FILE(session);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  try {
+    fs.writeFileSync(file, `${JSON.stringify(state, null, 2)}\n`, { flag: 'wx' });
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    return {};
   }
-  return notes.join('\n\n');
+  const manifest = read(p('memory', 'manifest.md'));
+  return {
+    warning: ready ? '' : `agent-arche could not read ${ROOT} in time, so this session gets no second look and no test guard there.`,
+    note: manifest ? `Memory of ${ROOT}:\n${manifest.trim().slice(0, LIMITS.manifestChars)}\nMore: \`${archeCmd()} mem query "<task>"\`.` : '',
+  };
+}
+
+function followProjects(session, roots) {
+  const fresh = [...roots].filter((root) => root !== HOME && inProject(root, () => !fs.existsSync(SESSION_FILE(session))));
+  const results = [];
+  deadline = Date.now() + LIMITS.followMs;
+  try {
+    while (fresh.length && !outOfTime()) results.push(inProject(fresh.shift(), () => followProject(session)));
+  } finally {
+    deadline = Infinity;
+  }
+  const late = fresh.length ? `agent-arche had no time to follow: ${fresh.join(', ')}. Name fewer project folders in one command before you change them.` : '';
+  return {
+    warning: [...results.map((result) => result.warning), late].filter(Boolean).join('\n'),
+    note: results.map((result) => result.note).filter(Boolean).join('\n\n'),
+  };
 }
 
 const READ_ONLY = /^(cd|pushd|popd|pwd|ls|dir|cat|head|tail|less|more|grep|rg|wc|stat|file|tree|which|echo|printf|test|true|sleep|date|jq|diff|cut|uniq|nl|set-location|sl|get-content|gc|get-childitem|gci|select-string|test-path|get-item)$/i;
@@ -797,7 +822,7 @@ function nativePath(word) {
 
 function commandPlaces(command, cwd) {
   let dir = cwd;
-  let pushDir = null;
+  const pushDirs = [];
   const places = new Set([cwd]);
   for (const segment of splitCommands(command)) {
     const found = [...segment.matchAll(/"([^"]*)"|'([^']*)'|([^\s"'=(),]+)/g)].map((m) => m[1] ?? m[2] ?? m[3]);
@@ -805,9 +830,9 @@ function commandPlaces(command, cwd) {
     if (places.size < LIMITS.commandPlaces) at.forEach((place) => places.add(place));
     const start = found.findIndex((word) => CHANGE_DIR.test(word));
     if (start >= 0 && start <= 1 && at[start + 1]) dir = at[found[start + 1].startsWith('-') ? start + 2 : start + 1] || dir;
-    if (PUSH_CMD.test(segment)) pushDir = found.includes('-C') ? at[found.indexOf('-C') + 1] : dir;
+    if (PUSH_CMD.test(segment)) pushDirs.push(found.includes('-C') ? at[found.indexOf('-C') + 1] : dir);
   }
-  return { places: [...places], pushDir };
+  return { places: [...places], pushDirs };
 }
 
 const ROUTING = {
@@ -815,21 +840,25 @@ const ROUTING = {
   codex: 'Spawn subagents only when it saves main context: explorer for wide searches or reading many files; test-runner for test/build runs with long output; reviewer for diff-review or thermo-nuclear-code-quality-review in a fresh context. Do short lookups and all implementation yourself.',
 };
 
-function rememberSessionStart(input) {
-  if (!input.session_id || !fs.existsSync(p('.git'))) return;
-  const local = readJson(LOCAL_FILE(), {});
-  const starts = local.sessionStart || {};
-  if (starts[input.session_id]) return;
-  const keep = Object.entries(starts).slice(-9);
+function startingPoint() {
   const key = treeKey();
-  if (!key) return;
-  local.sessionStart = Object.fromEntries([...keep, [input.session_id, key]]);
+  if (!key) return null;
   const head = git(['rev-parse', '--short', 'HEAD']);
-  if (head) {
-    const base = { head, tree: snapshot(), dirtyTests: savedVersions(workingTreeFiles().filter((f) => TEST_FILE.test(f))), askedTests: '' };
-    local.reviewBase = Object.fromEntries([...Object.entries(local.reviewBase || {}).slice(-9), [input.session_id, base]]);
-  }
-  writeJson(LOCAL_FILE(), local);
+  const base = head && { head, tree: snapshot(), dirtyTests: savedVersions(workingTreeFiles().filter((f) => TEST_FILE.test(f))), askedTests: '' };
+  return { key, base };
+}
+
+function rememberSessionStart(input) {
+  const session = input.session_id;
+  if (!session || !fs.existsSync(p('.git'))) return;
+  const local = readJson(SESSION_FILE(session), {});
+  const starts = local.sessionStart || {};
+  if (starts[session]) return;
+  const start = startingPoint();
+  if (!start) return;
+  local.sessionStart = Object.fromEntries([...Object.entries(starts).slice(-9), [session, start.key]]);
+  if (start.base) local.reviewBase = Object.fromEntries([...Object.entries(local.reviewBase || {}).slice(-9), [session, start.base]]);
+  writeJson(SESSION_FILE(session), local);
 }
 
 function hookSessionStart(input) {
@@ -864,11 +893,11 @@ function hookSessionStart(input) {
 }
 
 function allowNextLook(session) {
-  const local = readJson(LOCAL_FILE(), {});
+  const local = readJson(SESSION_FILE(session), {});
   const base = (local.reviewBase || {})[session];
   if (!base?.looked) return;
   local.reviewBase[session] = { ...base, looked: false, tree: snapshot() };
-  writeJson(LOCAL_FILE(), local);
+  writeJson(SESSION_FILE(session), local);
 }
 
 function hookPrompt(input) {
@@ -968,7 +997,7 @@ function destructiveReason(segment) {
 const PIPE_EXEC = /\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b[^|\r\n]*\|\s*(?:sudo(?:\s+-\S+)*\s+)?(?:bash|sh|zsh|dash|pwsh|powershell|iex|invoke-expression)\b/i;
 const SECRET_FILE = /(?:^|[\s"'=:\/\\])\.env(?:\.(?!example\b|sample\b|template\b|dist\b)[\w.-]+)?(?=$|[\s"'|;&)])/i;
 const READERS = /^(cat|type|less|more|head|tail|bat|gc|get-content|nl|strings|xxd|od|base64|sed|awk|grep|rg|cut|sort|uniq|diff|cp|copy|scp|curl)$/i;
-const PUSH_CMD = /\bgit\b(?:\s+-[cC]\s+\S+)*\s+push\b|\bgh\s+pr\s+create\b/i;
+const PUSH_CMD = /\bgit\b(?:\s+-[cC]\s+(?:"[^"]*"|'[^']*'|\S+))*\s+push\b|\bgh\s+pr\s+create\b/i;
 
 function destructive(command) {
   if (PIPE_EXEC.test(command)) return 'download-and-execute pipeline';
@@ -1018,37 +1047,49 @@ function lookBeforeHandover(command, session) {
 }
 
 function followTool(input, command, places) {
-  if (!HOME || process.env.ARCHE_REVIEWER || (command && onlyReads(command))) return '';
+  if (!HOME || !input.session_id || process.env.ARCHE_REVIEWER || (command && onlyReads(command))) return {};
   try {
-    return followProjects(input, new Set(places.map(projectAt).filter(Boolean)));
-  } catch {
-    return '';
+    return followProjects(input.session_id, new Set(places.map(projectAt).filter(Boolean)));
+  } catch (error) {
+    return { warning: `agent-arche could not follow this project: ${error.message}` };
   }
 }
 
+function toolFolder(input) {
+  const own = input.tool_input && (input.tool_input.workdir || input.tool_input.cwd);
+  return path.resolve(input.cwd || ROOT, own ? nativePath(String(own)) : '.');
+}
+
 function hookPreTool(input) {
-  const cwd = input.cwd || ROOT;
+  const cwd = toolFolder(input);
   if (!SHELL_TOOL.test(String(input.tool_name || ''))) {
     const edited = editedFiles(input).map((file) => path.resolve(cwd, file));
-    return tell(edited.length ? followTool(input, '', edited) : '');
+    return tell(edited.length ? followTool(input, '', edited) : {});
   }
   const command = String((input.tool_input && (input.tool_input.command || input.tool_input.cmd)) || '');
   if (!command) return emit({});
   const reason = destructive(command);
   if (reason) return deny(`${reason}. Use a narrower, reversible command, or ask the user to run it.`);
   if (readsSecret(command)) return deny('reading a .env file. Secrets stay out of the context; read .env.example instead.');
-  const { places, pushDir } = commandPlaces(command, cwd);
+  const { places, pushDirs } = commandPlaces(command, cwd);
   if (PUSH_CMD.test(command)) {
-    const problem = inProject((HOME && projectAt(pushDir || cwd)) || ROOT, pushProblem);
-    if (problem) return deny(problem);
+    const targets = HOME ? [...new Set((pushDirs.length ? pushDirs : [cwd]).map((dir) => projectAt(dir) || ROOT))] : [ROOT];
+    for (const root of targets) {
+      const problem = inProject(root, pushProblem);
+      if (problem) return deny(targets.length > 1 ? `in ${root}: ${problem}` : problem);
+    }
   }
   const question = lookBeforeHandover(command, input.session_id);
   if (question) return deny(question);
   return tell(followTool(input, command, places));
 }
 
-function tell(text) {
-  return PLATFORM === 'claude' ? context('PreToolUse', text) : emit({});
+function tell({ note, warning }) {
+  const text = PLATFORM === 'claude' ? [warning, note].filter(Boolean).join('\n\n') : '';
+  return emit({
+    ...(warning && { systemMessage: warning }),
+    ...(text && { hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: text } }),
+  });
 }
 
 // Claude edit tools carry file_path; a Codex apply_patch carries the patch text.
@@ -1057,7 +1098,7 @@ function editedFiles(input) {
   const direct = ti.file_path || ti.path || ti.notebook_path;
   if (direct) return [direct];
   const patch = typeof ti === 'string' ? ti : String(ti.input || ti.patch || ti.command || '');
-  return [...patch.matchAll(/^\*\*\* (?:Update|Add) File: (.+)$/gm)].map((m) => m[1].trim());
+  return [...patch.matchAll(/^\*\*\* (?:(?:Update|Add|Delete) File|Move to): (.+)$/gm)].map((m) => m[1].trim());
 }
 
 function lintFailure(file) {
@@ -1071,7 +1112,7 @@ function lintFailure(file) {
 
 function hookPostEdit(input) {
   const failures = editedFiles(input).map((file) => {
-    const full = path.resolve(HOME ? input.cwd || ROOT : ROOT, file);
+    const full = path.resolve(HOME ? toolFolder(input) : ROOT, file);
     return inProject((HOME && projectAt(full)) || ROOT, () => lintFailure(HOME ? path.join(realPath(path.dirname(full)), path.basename(full)) : full));
   }).filter(Boolean);
   if (!failures.length) return emit({});
@@ -1198,7 +1239,7 @@ const FULL_REPORT = 'Your last message is the only one the user reads. End with 
 
 // What still has to be looked at before the session may finish, or null. Each question is asked once.
 function reviewQuestion(session) {
-  const base = (readJson(LOCAL_FILE(), {}).reviewBase || {})[session];
+  const base = (readJson(SESSION_FILE(session), {}).reviewBase || {})[session];
   if (!base) return null;
   const asks = [];
   const dropped = droppedChecks(base);
@@ -1218,23 +1259,23 @@ function reviewQuestion(session) {
   if (look) asks.push(secondLook(base.tree, now, count));
   if (!asks.length) return null;
   asks.push(FULL_REPORT);
-  const fresh = readJson(LOCAL_FILE(), {});
+  const fresh = readJson(SESSION_FILE(session), {});
   fresh.reviewBase[session] = { ...base, askedTests: key, ...(look && { looked: true }) };
-  writeJson(LOCAL_FILE(), fresh);
+  writeJson(SESSION_FILE(session), fresh);
   return asks.join('\n\n');
 }
 
 function stopAnswer(input) {
-  const local = readJson(LOCAL_FILE(), {});
   const session = String(input.session_id || 'default');
+  const local = readJson(SESSION_FILE(session), {});
   // Consecutive blocks only: a pass resets the count, so later tasks in a long session are
   // still gated, and a failure the session cannot fix holds it at most three times in a row.
   const gate = (local.stopGate || {})[session] || { blocks: 0, failedTree: null };
   const saveGate = (next) => {
-    const fresh = readJson(LOCAL_FILE(), {});
+    const fresh = readJson(SESSION_FILE(session), {});
     const { [session]: _, ...others } = fresh.stopGate || {};
     fresh.stopGate = Object.fromEntries([...Object.entries(others).slice(-9), [session, next]]);
-    writeJson(LOCAL_FILE(), fresh);
+    writeJson(SESSION_FILE(session), fresh);
   };
   const block = (reason, failedTree = null) => {
     saveGate({ blocks: gate.blocks + 1, failedTree });
@@ -1274,9 +1315,9 @@ function stopAnswer(input) {
   if (s.status === 'done' && remindedFor !== session) {
     const files = deslopFilesAfterBaseline(s).filter((f) => dirty.includes(f));
     if (files.length) {
-      const fresh = readJson(LOCAL_FILE(), {});
+      const fresh = readJson(SESSION_FILE(session), {});
       fresh.deslopReminded = session;
-      writeJson(LOCAL_FILE(), fresh);
+      writeJson(SESSION_FILE(session), fresh);
       return block(`Run the deslop skill on the source files you changed (${files.slice(0, 10).join(', ')}${files.length > 10 ? ', …' : ''}), then \`${archeCmd()} deslop mark --changed\`.`);
     }
   }

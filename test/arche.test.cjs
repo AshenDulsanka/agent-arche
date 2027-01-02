@@ -426,19 +426,21 @@ function fakeReviewer(name, code) {
 }
 
 test('look: with crossReview the other provider reviews, else a fresh agent and the user is told', () => {
-  const answer = "const task = require('fs').readFileSync(0, 'utf8'); console.log(JSON.stringify({ args: process.argv.slice(2).join(' '), env: process.env, task })); console.log('REVIEW DONE');";
+  const answer = "const task = require('fs').readFileSync(0, 'utf8'); console.log(JSON.stringify({ args: process.argv.slice(2).join(' '), reviewer: process.env.ARCHE_REVIEWER, leaked: ['DATABASE_URL', 'OPENAI_OTHER', 'ANTHROPIC_OTHER'].filter((name) => name in process.env), task })); console.log('REVIEW DONE');";
   const tree = 'a'.repeat(40);
   for (const [platform, other, model] of [['claude', 'codex', /gpt-6\.2-sol --effort medium/], ['codex', 'claude', /claude-opus-5-5 --effort medium/]]) {
     const r = repo(platform);
-    const look = (code, ...flags) => r.run(['look', tree, tree, ...flags], 'Add the export', { ...fakeReviewer(other, code), DATABASE_URL: 'postgres://secret' }).out;
+    const look = (code, ...flags) => r.run(['look', tree, tree, ...flags], 'Add the export', { ...fakeReviewer(other, code), DATABASE_URL: 'x', OPENAI_OTHER: 'x', ANTHROPIC_OTHER: 'x' }).out;
     assert.match(look(answer), /^Give this task to one fresh/, 'nothing is sent to another provider unless asked for');
+    r.write('.agent-arche/config.json', JSON.stringify({ crossReview: true }));
+    assert.match(look(answer), /^Give this task to one fresh/, 'a project cannot turn it on for the user');
     fs.mkdirSync(path.join(r.home, '.agent-arche'));
     fs.writeFileSync(path.join(r.home, '.agent-arche', 'config.json'), JSON.stringify({ crossReview: true }));
     const out = look(answer);
     const seen = JSON.parse(out.split('\n').find((line) => line.startsWith('{')));
     assert.match(seen.args, model);
-    assert.strictEqual(seen.env.ARCHE_REVIEWER, '1');
-    assert.strictEqual(seen.env.DATABASE_URL, undefined, 'secrets in the environment stay here');
+    assert.strictEqual(seen.reviewer, '1');
+    assert.deepStrictEqual(seen.leaked, [], 'secrets in the environment stay here');
     assert.match(seen.task, /Add the export/);
     assert.match(look("console.error('usage limit'); process.exit(1)"), /could not review this \(usage limit\).*fresh.*tell the user/s);
     r.write('.agent-arche/config.json', JSON.stringify({ crossReview: false }));
@@ -461,6 +463,9 @@ test('look: the follow-up shows the fixes only, also once they are committed', (
   const task = r.run(['look', ...trees, '--fixes'], 'Fixed the lock').out;
   assert.match(task, /Only try to break the fixes/);
   const [, diff] = task.match(/git diff ([0-9a-f]{40} [0-9a-f]{40})/);
+  const broken = r.run(['look', ...trees, '--fixes'], 'Fixed the lock', { GIT_DIR: path.join(r.home, 'missing') });
+  assert.strictEqual(broken.code, 1);
+  assert.match(broken.err, /could not take a snapshot/);
   const names = r.sh('diff', '--name-only', ...diff.split(' ')).stdout;
   assert.match(names, /fix\.js/);
   assert.doesNotMatch(names, /new\.js/);

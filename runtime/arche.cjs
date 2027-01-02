@@ -91,7 +91,7 @@ function config() {
   return {
     baseBranch: saved.baseBranch || null,
     secondLookLines: saved.secondLookLines ?? LIMITS.secondLookLines,
-    crossReview: (saved.crossReview ?? readJson(USER_CONFIG(), {}).crossReview) === true,
+    crossReview: readJson(USER_CONFIG(), {}).crossReview === true && saved.crossReview !== false,
     checks: { ...detected, ...(saved.checks || {}) },
   };
 }
@@ -931,8 +931,8 @@ function droppedLines(part, file, old) {
 }
 
 const REVIEWER = {
-  claude: { name: 'Codex', command: 'codex exec -s workspace-write -m gpt-6.2-sol --effort medium --ephemeral -', env: /^(CODEX_|OPENAI_)/i },
-  codex: { name: 'Claude', command: 'claude -p --model claude-opus-5-5 --effort medium --permission-mode acceptEdits', env: /^(ANTHROPIC_|CLAUDE_CONFIG_DIR$|CLAUDE_CODE_GIT_BASH_PATH$|CLAUDE_CODE_OAUTH_TOKEN$)/i },
+  claude: { name: 'Codex', command: 'codex exec -s workspace-write -m gpt-6.2-sol --effort medium --ephemeral -', env: /^(CODEX_HOME|CODEX_API_KEY|OPENAI_API_KEY|OPENAI_BASE_URL)$/i },
+  codex: { name: 'Claude', command: 'claude -p --model claude-opus-5-5 --effort medium --permission-mode acceptEdits', env: /^(ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|ANTHROPIC_BASE_URL|CLAUDE_CONFIG_DIR|CLAUDE_CODE_GIT_BASH_PATH|CLAUDE_CODE_OAUTH_TOKEN)$/i },
 }[PLATFORM];
 const SYSTEM_ENV = /^(PATH|PATHEXT|HOME|HOMEDRIVE|HOMEPATH|USER|USERNAME|USERPROFILE|APPDATA|LOCALAPPDATA|PROGRAMDATA|PROGRAMFILES.*|SYSTEMROOT|SYSTEMDRIVE|WINDIR|COMSPEC|OS|PROCESSOR_ARCHITECTURE|NUMBER_OF_PROCESSORS|SHELL|TERM|LANG|LC_.*|TZ|TEMP|TMP|TMPDIR|XDG_.*|HTTPS?_PROXY|NO_PROXY|NODE_EXTRA_CA_CERTS|SSL_CERT_FILE)$/i;
 const REVIEW_DONE = 'REVIEW DONE';
@@ -955,7 +955,9 @@ function lookTask(before, after, requests, fixes) {
 function look(before, after, fixes) {
   if (process.env.ARCHE_REVIEWER) return fail('a reviewer does not start another review');
   if (![before, after].every((tree) => /^[0-9a-f]{40,64}$/.test(tree || ''))) return fail(HELP);
-  const task = fixes ? lookTask(after, snapshot(), fs.readFileSync(0, 'utf8'), true) : lookTask(before, after, fs.readFileSync(0, 'utf8'), false);
+  const fixed = fixes ? snapshot() : null;
+  if (fixes && !fixed) return fail('could not take a snapshot of the fixes with git, so there is nothing to review');
+  const task = fixes ? lookTask(after, fixed, fs.readFileSync(0, 'utf8'), true) : lookTask(before, after, fs.readFileSync(0, 'utf8'), false);
   if (!config().crossReview) return process.stdout.write(`Give this task to ${OWN_REVIEWER}:\n\n${task}\n`);
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => SYSTEM_ENV.test(name) || REVIEWER.env.test(name)));
   const run = spawnSync(REVIEWER.command, { cwd: ROOT, shell: true, encoding: 'utf8', input: task, maxBuffer: 64 * 1024 * 1024, timeout: LIMITS.lookMinutes * 60_000, env: { ...env, ARCHE_REVIEWER: '1' } });

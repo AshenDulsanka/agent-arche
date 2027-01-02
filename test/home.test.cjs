@@ -546,6 +546,30 @@ test('home repo: a project cannot point agent-arche at files or history outside 
   }
 });
 
+test('home repo: snapshots are never written through a link in the Git folder of a project', () => {
+  const links = {
+    objects: (git, outside) => { fs.cpSync(path.join(git, 'objects'), outside, { recursive: true }); fs.rmSync(path.join(git, 'objects'), { recursive: true }); fs.symlinkSync(outside, path.join(git, 'objects'), 'junction'); },
+    'one folder of it': (git, outside) => {
+      for (let i = 0; i < 256; i += 1) {
+        const name = i.toString(16).padStart(2, '0');
+        if (!fs.existsSync(path.join(git, 'objects', name))) fs.symlinkSync(outside, path.join(git, 'objects', name), 'junction');
+      }
+    },
+  };
+  const files = (dir) => fs.readdirSync(dir, { recursive: true }).sort();
+  for (const [name, link] of Object.entries(links)) {
+    const { project, hook, edit } = setup({ runCommandsIn: [] });
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'arche-store-'));
+    project.write('src/untracked.js', code(60));
+    link(path.join(project.dir, '.git'), outside);
+    const before = files(outside);
+    assert.match(edit(path.join(project.dir, 'src', 'new.js')).systemMessage, /could not take a full starting point/, name);
+    project.write('src/new.js', code(90));
+    hook('stop');
+    assert.deepStrictEqual(files(outside), before, name);
+  }
+});
+
 test('home repo: linked worktrees and submodules of a project that is not allowed are followed', () => {
   const { project, hook, edit } = setup({ runCommandsIn: [] });
   const tree = `${project.dir}-tree`;

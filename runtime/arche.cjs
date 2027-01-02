@@ -116,13 +116,17 @@ function gitEnv(env, settings) {
   return { ...env, ...Object.fromEntries(entries), GIT_CONFIG_COUNT: String(from + settings.length), GIT_WORK_TREE: ROOT, GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: 'none' };
 }
 
+function hasNoLinks(folder) {
+  try { return fs.readdirSync(folder, { withFileTypes: true }).every((entry) => !entry.isSymbolicLink()); } catch { return false; }
+}
+
 function ownsGitDir(env) {
   const ask = (...args) => {
     const res = spawnSync('git', args, { cwd: ROOT, encoding: 'utf8', timeout: LIMITS.followMs, env });
     return res.status === 0 ? res.stdout.replace(/\r?\n$/, '') : null;
   };
   const [dir, common] = ['--git-dir', '--git-common-dir'].map((name) => ask('rev-parse', name)).map((found) => found && realPath(path.resolve(ROOT, found)));
-  if (!dir || !common) return false;
+  if (!dir || !common || ![dir, common, path.join(common, 'objects')].every(hasNoLinks)) return false;
   if (inside(ROOT, dir)) return inside(ROOT, common);
   const back = read(path.join(dir, 'gitdir'));
   const linked = back && realPath(path.resolve(dir, back.trim())) === realPath(p('.git'));

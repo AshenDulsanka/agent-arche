@@ -11,7 +11,7 @@
     "UserPromptSubmit": [
       {
         "hooks": [
-          { "type": "command", "command": "node \"$(git rev-parse --show-toplevel)/.codex/arche/arche.cjs\" hook prompt", "commandWindows": "node .codex/arche/arche.cjs hook prompt", "timeout": 5, "additionalContextLimit": 400 }
+          { "type": "command", "command": "node \"$(git rev-parse --show-toplevel)/.codex/arche/arche.cjs\" hook prompt", "commandWindows": "node .codex/arche/arche.cjs hook prompt", "timeout": 15, "additionalContextLimit": 400 }
         ]
       }
     ],

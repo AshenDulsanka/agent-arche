@@ -35,6 +35,8 @@ const LIMITS = {
   projectDays: 30,
   followMs: 4000,
   gateMs: 10000,
+  toolHookMs: 26000,
+  looksKept: 5,
   commandPlaces: 300,
 };
 
@@ -717,7 +719,10 @@ function context(event, text) {
 
 function archeCmd() {
   if (!HOME) return `node .${PLATFORM}/arche/arche.cjs`;
-  const quoted = (dir) => JSON.stringify(dir.replace(/\\/g, '/'));
+  const quoted = (dir) => {
+    const text = process.platform === 'win32' ? dir.replace(/\\/g, '/') : dir;
+    return /[$`"\\!%]/.test(text) ? `'${text.replaceAll("'", "'\\''")}'` : `"${text}"`;
+  };
   return `node ${quoted(path.join(HOME, `.${PLATFORM}`, 'arche', 'arche.cjs'))} --project ${quoted(ROOT)}`;
 }
 
@@ -726,7 +731,6 @@ const TESTS = 'Every change in behaviour comes with a test that fails without it
 const LARGE_CHANGE = 'After a larger change the Stop hook asks for a second look, and the full test suites run once after it. So finish as soon as the code is complete and its own tests pass; do not run the full suites before that.';
 
 const HOME_RULE = 'This is a home repo: agent-arche also follows the projects you change in other folders. Name the project folder in each command that changes one (`cd <folder> && ...`), so the hooks see it.';
-
 
 function realPath(dir) {
   try { return fs.realpathSync.native(dir); } catch { return path.resolve(dir); }
@@ -762,7 +766,7 @@ function sessionRoots(session) {
 }
 
 function forgetOldProjects() {
-  const dir = path.join(HOME, '.agent-arche', 'projects');
+  const dir = path.join(HOME || ROOT, '.agent-arche', 'projects');
   if (!fs.existsSync(dir)) return;
   for (const name of fs.readdirSync(dir)) {
     const file = path.join(dir, name);
@@ -802,20 +806,40 @@ function followProjects(session, roots) {
   };
 }
 
-const READ_ONLY = /^(cd|pushd|popd|pwd|ls|dir|cat|head|tail|less|more|grep|rg|wc|stat|file|tree|which|echo|printf|test|true|sleep|date|jq|diff|cut|uniq|nl|set-location|sl|get-content|gc|get-childitem|gci|select-string|test-path|get-item)$/i;
-const READ_ONLY_GIT = /^(status|log|diff|show|rev-parse|rev-list|ls-files|ls-tree|blame|grep|cat-file|merge-base|describe|shortlog)$/;
-const CHANGE_DIR = /^(cd|pushd|set-location|sl)$/i;
+const READ_ONLY = /^(pwd|ls|dir|cat|head|tail|less|more|grep|rg|wc|stat|file|tree|which|echo|printf|test|\[|\[\[|true|false|exit|sleep|date|jq|diff|cut|uniq|nl|tr|basename|dirname|get-content|gc|get-childitem|gci|select-string|test-path|get-item|write-output|write-host)$/i;
+const READ_ONLY_GIT = /^(status|log|diff|show|rev-parse|rev-list|ls-files|ls-tree|blame|grep|cat-file|merge-base|describe|shortlog|fetch|remote|config|tag|worktree|push)$/;
+const COPY = /^(cp|copy|copy-item|cpi|rsync|scp|install|ln)$/i;
+const CHANGE_DIR = /^(cd|chdir|pushd|set-location|sl|push-location)$/i;
+const RETURN_DIR = /^(popd|pop-location)$/i;
+const KEYWORD = /^(do|then|else|elif|if|while|until|!|\{|\}|done|fi|sudo|env|command|exec|time|nohup|doas|&)$/;
+const INTERPRETER = /\b(python\d?|node|bash|sh|zsh|perl|ruby|pwsh|powershell)\b[^|;&]*$/;
+const NO_FILE = /^(\/dev\/null|\$null|nul)$/i;
 
-function onlyReads(command) {
-  const bare = command.replace(/"[^"]*"|'[^']*'/g, 'x').replace(/\d?>&\d/g, '').replace(/[\d&*]?>>?\s*(?:\/dev\/null|\$null|nul\b)/gi, '');
-  if (bare.includes('>') || /\$\(|`/.test(command)) return false;
-  return splitCommands(command.replace(/\d?>&\d/g, '')).every((segment) => {
-    const w = commandWords(segment);
-    if (w[0] !== 'git') return !w.length || READ_ONLY.test(w[0]);
-    let i = 1;
-    while (w[i] && w[i].startsWith('-')) i += /^-[cC]$/.test(w[i]) ? 2 : 1;
-    return READ_ONLY_GIT.test(w[i] || '') && !w.some((a) => a.startsWith('--output'));
-  });
+function shellTokens(segment) {
+  const out = [];
+  let word = null;
+  let quote = null;
+  const flush = () => { if (word !== null) out.push({ word }); word = null; };
+  for (let i = 0; i < segment.length; i += 1) {
+    const ch = segment[i];
+    const escapes = ch === '\\' && quote !== "'" && (process.platform !== 'win32' || /["$`]/.test(segment[i + 1] || ''));
+    if (escapes && i + 1 < segment.length) { word = (word ?? '') + segment[i + 1]; i += 1; }
+    else if (quote) { if (ch === quote) quote = null; else word += ch; }
+    else if (ch === '"' || ch === "'") { quote = ch; word = word ?? ''; }
+    else if (/\s/.test(ch)) flush();
+    else if ('<>()'.includes(ch)) {
+      if (ch === '>' && /^\d$/.test(word || '')) word = null;
+      flush();
+      if (ch !== '>' || out[out.length - 1]?.op !== '>') out.push({ op: ch });
+    } else word = (word ?? '') + ch;
+  }
+  flush();
+  return out;
+}
+
+function withoutNotes(command) {
+  return command.replace(/^(.*?)<<-?\s*(['"]?)(\w+)\2(.*)\n([\s\S]*?)\n\s*\3(?=\r?\n|$)/gm, (all, before, _quote, _mark, after) => (INTERPRETER.test(before) ? all : `${before}${after}`))
+    .replace(/\d*>&\d/g, '').replace(/&>/g, '>');
 }
 
 function nativePath(word) {
@@ -823,19 +847,130 @@ function nativePath(word) {
   return process.platform === 'win32' ? text.replace(/^\/([a-z])(?=\/|$)/i, '$1:/') : text;
 }
 
-function commandPlaces(command, cwd) {
-  let dir = cwd;
-  const pushDirs = [];
-  const places = new Set([cwd]);
-  for (const segment of splitCommands(command)) {
-    const found = [...segment.matchAll(/"([^"]*)"|'([^']*)'|([^\s"'=(),]+)/g)].map((m) => m[1] ?? m[2] ?? m[3]);
-    const at = found.map((word) => (word.length && word.length < 300 && !/[\n*?<>|]/.test(word) ? path.resolve(dir, nativePath(word)) : dir));
-    if (places.size < LIMITS.commandPlaces) at.forEach((place) => places.add(place));
-    const start = found.findIndex((word) => CHANGE_DIR.test(word));
-    if (start >= 0 && start <= 1 && at[start + 1]) dir = at[found[start + 1].startsWith('-') ? start + 2 : start + 1] || dir;
-    if (PUSH_CMD.test(segment)) pushDirs.push(found.slice(0, found.indexOf('push')).reduce((from, word, i) => (word === '-C' ? path.resolve(from, nativePath(found[i + 1])) : from), dir));
+function expandWord(word, vars, dir) {
+  const own = word.replace(/\$\{?PWD\}?(?!\w)/g, () => dir);
+  const name = (/\$(?:\{(\w+)\}|(?:env:)?([A-Za-z_]\w*))/.exec(own) || []).slice(1).find(Boolean);
+  if (!name) return { values: [own], known: !/\$[{(]|`/.test(own) };
+  const values = vars[name] || (process.env[name] === undefined ? null : [process.env[name]]);
+  if (!values) return { values: [own], known: false };
+  const pattern = new RegExp(`\\$(?:\\{${name}\\}|(?:env:)?${name}(?!\\w))`, 'g');
+  const all = values.map((value) => own.replace(pattern, () => value));
+  return { values: all, known: all.every((value) => !/\$[A-Za-z_{(]|`/.test(value)) };
+}
+
+function placesOf(words, dir) {
+  return words.flatMap((word) => [word, ...(word.includes('=') ? [word.slice(word.indexOf('=') + 1)] : [])])
+    .filter((word) => word && word.length < 300 && !/[\n*?|]/.test(word))
+    .map((word) => path.resolve(dir, nativePath(word)));
+}
+
+function gitCall(words, dir) {
+  let where = dir;
+  let clear = true;
+  let i = 0;
+  for (; i < words.length && words[i].startsWith('-'); i += 1) {
+    if (/^--(git-dir|work-tree)/.test(words[i])) clear = false;
+    if (words[i] === '-C') where = path.resolve(where, nativePath(words[i + 1] || '.'));
+    if (/^(-C|-c|--git-dir|--work-tree|--namespace|--exec-path)$/.test(words[i])) i += 1;
   }
-  return { places: [...places], pushDirs };
+  return { where, clear, sub: words[i] || '', args: words.slice(i + 1) };
+}
+
+function copyTarget(name, args) {
+  const named = args.findIndex((arg) => /^(-t|--target-directory|-destination)$/i.test(arg));
+  if (named >= 0) return args[named + 1];
+  const joined = args.find((arg) => arg.startsWith('--target-directory='));
+  if (joined) return joined.slice(joined.indexOf('=') + 1);
+  const moves = args.includes('--remove-source-files') || (/item|cpi/i.test(name) && args.some((arg) => /^-(filter|include|exclude|tosession|fromsession|credential)$/i.test(arg)));
+  const plain = args.filter((arg) => !arg.startsWith('-'));
+  return !moves && plain.length > 1 ? plain[plain.length - 1] : undefined;
+}
+
+function onlyReads(name, args) {
+  if (/^sed$/i.test(name)) return !args.some((arg) => /^-[a-z]*i|^--in-place/i.test(arg));
+  if (/^find$/i.test(name)) return !args.some((arg) => /^-(delete|exec|execdir|ok|okdir|fprint|fprintf|fls)/.test(arg));
+  if (/^sort$/i.test(name)) return !args.some((arg) => /^-[a-z]*o|^--output/.test(arg));
+  return READ_ONLY.test(name);
+}
+
+function commandEffects(command, cwd) {
+  const vars = {};
+  const writes = new Set();
+  const mentioned = new Set([cwd]);
+  const pushes = [];
+  const left = [];
+  const outer = [];
+  let dir = cwd;
+  let dirKnown = true;
+  let unclearWrite = false;
+  let unclearPush = false;
+  const add = (set, places) => places.forEach((place) => { if (set.size < LIMITS.commandPlaces) set.add(place); });
+  for (const segment of splitCommands(withoutNotes(command).replace(/\$\(pwd(?: -W)?\)/g, '$PWD'))) {
+    const tokens = shellTokens(segment);
+    tokens.filter(({ op }) => op === '(').forEach(() => outer.push({ dir, dirKnown }));
+    const hidden = /\$\(|`/.test(segment);
+    const expanded = tokens.filter(({ word }) => word !== undefined).map(({ word }) => expandWord(word, vars, dir));
+    add(mentioned, placesOf(expanded.flatMap(({ values }) => values), dir));
+    tokens.forEach(({ op }, i) => {
+      const target = op === '>' && tokens[i + 1]?.word;
+      if (!target || NO_FILE.test(target)) return;
+      const { values, known } = expandWord(target, vars, dir);
+      add(writes, placesOf(values, dir));
+      if (!known || !dirKnown) unclearWrite = true;
+    });
+    const plain = tokens.filter(({ word }, i) => word !== undefined && !['<', '>'].includes(tokens[i - 1]?.op)).map(({ word }) => word);
+    while (plain.length && (KEYWORD.test(plain[0]) || /^[A-Za-z_]\w*=/.test(plain[0]) || /^(timeout|nice)$/.test(plain[0]))) {
+      const first = plain.shift();
+      const set = /^([A-Za-z_]\w*)=([\s\S]*)$/.exec(first);
+      if (set) {
+        const { values, known } = expandWord(set[2], vars, dir);
+        if (known && !hidden) vars[set[1]] = values; else delete vars[set[1]];
+        if (/^GIT_(DIR|WORK_TREE)$/.test(set[1])) unclearPush = true;
+      } else while (plain.length && (/^-/.test(plain[0]) || (/^(timeout|nice)$/.test(first) && /^\d/.test(plain[0])))) plain.shift();
+    }
+    if (/^\$\w+$/.test(plain[0] || '') && plain[1] === '=' && plain.length === 3) vars[plain[0].slice(1)] = expandWord(plain[2], vars, dir).values;
+    else if (plain[0] === 'for' && plain[2] === 'in') {
+      const values = plain.slice(3).map((word) => expandWord(word, vars, dir));
+      if (!hidden && values.every(({ known }) => known)) vars[plain[1]] = values.flatMap((item) => item.values);
+    } else if (plain.length) {
+      const name = path.basename(plain[0]).replace(/\.exe$/i, '');
+      const args = plain.slice(1).map((word) => expandWord(word, vars, dir));
+      const known = args.every((arg) => arg.known) && !hidden;
+      const variants = Array.from({ length: Math.max(1, ...args.map(({ values }) => values.length)) }, (_, i) => args.map(({ values }) => values[i] ?? values[0]));
+      if (CHANGE_DIR.test(name)) {
+        const target = variants[0].filter((arg) => !/^(-[a-z]+|\/d)$/i.test(arg))[0];
+        if (/^push/i.test(name)) left.push({ dir, dirKnown });
+        if (known && target && target !== '-' && variants.length === 1) {
+          const next = path.resolve(dir, nativePath(target));
+          dirKnown = dirKnown || path.isAbsolute(nativePath(target));
+          dir = next;
+        } else dirKnown = false;
+      } else if (RETURN_DIR.test(name)) {
+        ({ dir, dirKnown } = left.pop() || { dir, dirKnown: false });
+      } else {
+        for (const list of variants) {
+          if (name === 'git') {
+            const call = gitCall(list, dir);
+            const clear = call.clear && dirKnown && (known || args.slice(0, list.indexOf(call.sub)).every((arg) => arg.known));
+            const output = list.find((arg) => arg.startsWith('--output='));
+            if (call.sub === 'push') { pushes.push(call.where); if (!clear) unclearPush = true; }
+            if (output) add(writes, placesOf([output], call.where));
+            if (call.sub === 'clone') add(writes, placesOf([call.args.filter((arg) => !arg.startsWith('-')).slice(1).pop() || '.'], call.where));
+            else if (!READ_ONLY_GIT.test(call.sub) || hidden) { add(writes, [call.where]); if (!clear) unclearWrite = true; }
+          } else if (name === 'gh' && /^pr$/.test(list[0] || '') && list[1] === 'create') {
+            pushes.push(dir);
+            if (!dirKnown) unclearPush = true;
+          } else if (hidden || !onlyReads(name, list)) {
+            const target = COPY.test(name) && !hidden ? copyTarget(name, list) : undefined;
+            add(writes, target ? placesOf([target], dir) : [dir, ...placesOf(list, dir)]);
+            if (!known || !dirKnown) unclearWrite = true;
+          }
+        }
+      }
+    }
+    tokens.filter(({ op }) => op === ')').forEach(() => { ({ dir, dirKnown } = outer.pop() || { dir, dirKnown }); });
+  }
+  return { writes: [...(unclearWrite ? new Set([...writes, ...mentioned]) : writes)], pushes, unclearPush, mentioned: [...mentioned] };
 }
 
 const ROUTING = {
@@ -865,7 +1000,7 @@ function rememberSessionStart(input) {
 }
 
 function hookSessionStart(input) {
-  if (HOME) forgetOldProjects();
+  forgetOldProjects();
   rememberSessionStart(input);
   const out = [STEPS, TESTS];
   if (fs.existsSync(path.join(__dirname, '..', 'agents'))) out.push(ROUTING[PLATFORM]);
@@ -899,7 +1034,7 @@ function allowNextLook(session) {
   const local = readJson(SESSION_FILE(session), {});
   const base = (local.reviewBase || {})[session];
   if (!base?.looked) return;
-  local.reviewBase[session] = { ...base, looked: false, tree: snapshot() };
+  local.reviewBase[session] = { ...base, looked: false, tree: snapshot() || base.tree };
   writeJson(SESSION_FILE(session), local);
 }
 
@@ -1040,23 +1175,27 @@ function pushProblem() {
   return `the local CI gate has not passed on this commit. Run \`${archeCmd()} check --full\` and fix every failure first.`;
 }
 
-function lookBeforeHandover(command, session) {
-  const marks = config().reviewBefore;
-  if (process.env.ARCHE_REVIEWER || !marks.some((mark) => mark && command.includes(mark))) return null;
+function handoverProblem(command, session) {
   for (const root of sessionRoots(session)) {
-    const question = inProject(root, () => reviewQuestion(session));
-    if (question) return `Nothing was run. The work in ${root} gets its second look before it is handed over; do this, then run the command again.\n${question}`;
+    const problem = inProject(root, () => {
+      const base = (readJson(SESSION_FILE(session), {}).reviewBase || {})[session];
+      if (!base) return null;
+      const due = (base.pending || []).find(({ before, after }) => !fs.existsSync(lookFile(before, after)));
+      const question = due ? secondLook(due.before, due.after, due.count) : reviewQuestion(session);
+      if (question) return `The work in ${root} gets its second look before it is handed over; do this, then run the command again.\n${question}`;
+      return outOfTime() || unreadable(base) ? `The state of ${root} could not be read, so it is not known whether its work was reviewed. Try again; if it stays like this, tell the user.` : null;
+    });
+    if (problem) return `Nothing was run. ${problem}`;
   }
   return null;
 }
 
-function followTool(input, command, places) {
-  if (!HOME || !input.session_id || process.env.ARCHE_REVIEWER || (command && onlyReads(command))) return {};
-  try {
-    return followProjects(input.session_id, new Set(places.map(projectAt).filter(Boolean)));
-  } catch (error) {
-    return { warning: `agent-arche could not follow this project: ${error.message}` };
-  }
+function unreadable(base) {
+  return config().secondLookLines > 0 && !base.looked && snapshot() === null;
+}
+
+function handsOver(command) {
+  return !process.env.ARCHE_REVIEWER && handoverMarks().some((mark) => command.includes(mark));
 }
 
 function toolFolder(input) {
@@ -1064,32 +1203,47 @@ function toolFolder(input) {
   return path.resolve(input.cwd || ROOT, own ? nativePath(String(own)) : '.');
 }
 
-function hookPreTool(input) {
+function toolCommand(input) {
+  return SHELL_TOOL.test(String(input.tool_name || '')) ? String((input.tool_input && (input.tool_input.command || input.tool_input.cmd)) || '') : '';
+}
+
+function pushAnswer(command, effects) {
+  if (HOME && effects.unclearPush) return 'agent-arche cannot tell which project this pushes. Name the folder in the command itself: `git -C <folder> push`.';
+  const dirs = effects.pushes.length ? effects.pushes : effects.mentioned;
+  const targets = HOME ? [...new Set(dirs.map(projectAt).filter(Boolean))] : [ROOT];
+  for (const root of targets) {
+    const problem = inProject(root, pushProblem);
+    if (problem) return targets.length > 1 ? `in ${root}: ${problem}` : problem;
+  }
+  return null;
+}
+
+function projectsAnswer(input) {
+  const command = toolCommand(input);
   const cwd = toolFolder(input);
-  if (!SHELL_TOOL.test(String(input.tool_name || ''))) {
-    const edited = editedFiles(input).map((file) => path.resolve(cwd, file));
-    return tell(edited.length ? followTool(input, '', edited) : {});
+  const effects = command ? commandEffects(command, cwd) : { writes: editedFiles(input).map((file) => path.resolve(cwd, nativePath(file))) };
+  const problem = (PUSH_CMD.test(command) && within(LIMITS.gateMs, () => pushAnswer(command, effects)))
+    || (handsOver(command) && within(LIMITS.gateMs, () => handoverProblem(command, input.session_id)));
+  if (problem) return deny(problem);
+  if (!HOME || !input.session_id || process.env.ARCHE_REVIEWER) return emit({});
+  return tell(followProjects(input.session_id, new Set(effects.writes.map(projectAt).filter(Boolean))));
+}
+
+function hookPreTool(input) {
+  const command = toolCommand(input);
+  const shell = SHELL_TOOL.test(String(input.tool_name || ''));
+  if (shell) {
+    const reason = destructive(command);
+    if (reason) return deny(`${reason}. Use a narrower, reversible command, or ask the user to run it.`);
+    if (readsSecret(command)) return deny('reading a .env file. Secrets stay out of the context; read .env.example instead.');
   }
-  const command = String((input.tool_input && (input.tool_input.command || input.tool_input.cmd)) || '');
-  if (!command) return emit({});
-  const reason = destructive(command);
-  if (reason) return deny(`${reason}. Use a narrower, reversible command, or ask the user to run it.`);
-  if (readsSecret(command)) return deny('reading a .env file. Secrets stay out of the context; read .env.example instead.');
-  const { places, pushDirs } = commandPlaces(command, cwd);
-  if (PUSH_CMD.test(command)) {
-    const targets = HOME ? [...new Set((pushDirs.length ? pushDirs : [cwd]).map((dir) => projectAt(dir) || ROOT))] : [ROOT];
-    const problem = within(LIMITS.gateMs, () => {
-      for (const root of targets) {
-        const found = inProject(root, pushProblem);
-        if (found) return targets.length > 1 ? `in ${root}: ${found}` : found;
-      }
-      return null;
-    });
-    if (problem) return deny(problem);
-  }
-  const question = within(LIMITS.gateMs, () => lookBeforeHandover(command, input.session_id));
-  if (question) return deny(question);
-  return tell(followTool(input, command, places));
+  const gated = PUSH_CMD.test(command) || handsOver(command);
+  const changes = HOME && (shell ? commandEffects(command, toolFolder(input)).writes.length : editedFiles(input).length);
+  if (!gated && !changes) return emit({});
+  const run = spawnSync(process.execPath, [__filename, 'hook', 'pre-tool-projects'], { input: JSON.stringify(input), encoding: 'utf8', timeout: LIMITS.toolHookMs, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024 });
+  if (run.status === 0 && run.stdout) return process.stdout.write(run.stdout);
+  const problem = `agent-arche could not read the projects of this command (${run.error?.code === 'ETIMEDOUT' ? 'it took too long' : tail(run.stderr, 1) || 'no answer'})`;
+  return gated ? deny(`${problem}, so it was not run. Try again.`) : tell({ warning: `${problem}, so changes it makes may get no second look.` });
 }
 
 function tell({ note, warning }) {
@@ -1218,18 +1372,39 @@ function lookTask(before, after, requests, fixes) {
   ].join('\n');
 }
 
-function look(before, after, fixes) {
+const lookFile = (before, after) => path.join(HOME || ROOT, '.agent-arche', 'projects', `look-${shortHash([ROOT, before, after].join(' '))}.json`);
+
+const handoverMarks = () => inProject(HOME || ROOT, () => config().reviewBefore.filter(Boolean));
+const isDone = (report) => lines(report).some((line) => line.trim() === REVIEW_DONE);
+
+function markLook(before, after) {
+  if (handoverMarks().length) writeJson(lookFile(before, after), { root: ROOT, before, after });
+}
+
+function recordLook(before, after) {
+  if (!isDone(fs.readFileSync(0, 'utf8'))) return fail(`this is not a finished review: the report has no line "${REVIEW_DONE}"`);
+  markLook(before, after);
+  return process.stdout.write('Review recorded.\n');
+}
+
+function look(before, after, option) {
+  const fixes = option === '--fixes';
   if (process.env.ARCHE_REVIEWER) return fail('a reviewer does not start another review');
   if (![before, after].every((tree) => /^[0-9a-f]{40,64}$/.test(tree || ''))) return fail(HELP);
+  if (option === '--done') return recordLook(before, after);
   const fixed = fixes ? snapshot() : null;
   if (fixes && !fixed) return fail('could not take a snapshot of the fixes with git, so there is nothing to review');
   const task = fixes ? lookTask(after, fixed, fs.readFileSync(0, 'utf8'), true) : lookTask(before, after, fs.readFileSync(0, 'utf8'), false);
-  if (!config().crossReview) return process.stdout.write(`Give this task to ${OWN_REVIEWER}:\n\n${task}\n`);
+  const record = handoverMarks().length && !fixes ? `Then pass its whole report on standard input to \`${archeCmd()} look ${before} ${after} --done\`, which records the review. ` : '';
+  if (!config().crossReview) return process.stdout.write(`${record}Give this task to ${OWN_REVIEWER}:\n\n${task}\n`);
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => SYSTEM_ENV.test(name) || REVIEWER.env.test(name)));
   const run = spawnSync(REVIEWER.command, { cwd: ROOT, shell: true, encoding: 'utf8', input: task, maxBuffer: 64 * 1024 * 1024, timeout: LIMITS.lookMinutes * 60_000, env: { ...env, ARCHE_REVIEWER: '1', [OWN_FOLDER_RULE]: '1' } });
   const report = (run.stdout || '').trim();
-  if (run.status === 0 && lines(report).some((line) => line.trim() === REVIEW_DONE)) return process.stdout.write(`${REVIEWER.name} reviewed this work:\n${report}\n`);
-  return process.stdout.write(`${REVIEWER.name} could not review this (${tail(run.status === 0 ? report || 'no answer' : run.stderr || run.error?.message || 'no answer', 3)}). Give this task to ${OWN_REVIEWER} instead, and tell the user that ${REVIEWER.name} did not review it:\n\n${task}\n`);
+  if (run.status === 0 && isDone(report)) {
+    if (!fixes) markLook(before, after);
+    return process.stdout.write(`${REVIEWER.name} reviewed this work:\n${report}\n`);
+  }
+  return process.stdout.write(`${record}${REVIEWER.name} could not review this (${tail(run.status === 0 ? report || 'no answer' : run.stderr || run.error?.message || 'no answer', 3)}). Give this task to ${OWN_REVIEWER} instead, and tell the user that ${REVIEWER.name} did not review it:\n\n${task}\n`);
 }
 
 function secondLook(before, after, count) {
@@ -1268,7 +1443,7 @@ function reviewQuestion(session) {
   if (!asks.length) return null;
   asks.push(FULL_REPORT);
   const fresh = readJson(SESSION_FILE(session), {});
-  fresh.reviewBase[session] = { ...base, askedTests: key, ...(look && { looked: true }) };
+  fresh.reviewBase[session] = { ...base, askedTests: key, ...(look && { looked: true, pending: [...(base.pending || []), { before: base.tree, after: now, count }].slice(-LIMITS.looksKept) }) };
   writeJson(SESSION_FILE(session), fresh);
   return asks.join('\n\n');
 }
@@ -1372,7 +1547,7 @@ const HELP = `agent-arche runtime
   mem verify <ID>                    mark a card re-checked at HEAD
   mem check                          validate cards
   mem migrate                        move pre-1.5 vault cards into memory/cards/ and rewrite old cards as OKF
-  look <tree> <tree> [--fixes]       review the work between two snapshots, requests on stdin: prints the task for a fresh agent, or with crossReview on lets the other provider (Codex or Claude) do it
+  look <tree> <tree> [--fixes|--done]       review the work between two snapshots, requests on stdin: prints the task for a fresh agent, or with crossReview on lets the other provider (Codex or Claude) do it
   check [--full]                     run configured project checks; prints failures only
   changed                            files changed on this branch
   deslop status | files | mark <dir>|--done|--changed
@@ -1392,13 +1567,15 @@ function main(args) {
         'session-start': hookSessionStart,
         prompt: hookPrompt,
         'pre-tool': hookPreTool,
+        'pre-tool-projects': projectsAnswer,
         'post-edit': hookPostEdit,
         stop: hookStop,
         'pre-compact': hookPreCompact,
       }[sub] || (() => emit({})))(input);
     } catch (error) {
       // A hook bug must never wedge the session, except the safety gate, which fails closed.
-      if (sub === 'pre-tool') deny(`safety hook error (${error.message}); retry or ask the user.`);
+      if (sub === 'pre-tool-projects') fail(error.message);
+      else if (sub === 'pre-tool') deny(`safety hook error (${error.message}); retry or ask the user.`);
       else emit({});
     }
     return;
@@ -1434,7 +1611,7 @@ function main(args) {
       if (!res.ok) process.exitCode = 1;
       return undefined;
     }
-    case 'look': return look(sub, rest[0], rest.includes('--fixes'));
+    case 'look': return look(sub, rest[0], rest[1]);
     case 'changed': return out(branchChanged().join('\n') || 'No changes.');
     case 'deslop':
       if (sub === 'status') return out(deslopStatus());
@@ -1447,4 +1624,4 @@ function main(args) {
 }
 
 if (require.main === module) main(process.argv.slice(2));
-module.exports = { rank, tokens, globToRegex, pathMatches, parseFrontmatter, filesInText, destructive, readsSecret, PUSH_CMD, main };
+module.exports = { rank, tokens, globToRegex, pathMatches, parseFrontmatter, filesInText, destructive, readsSecret, commandEffects, PUSH_CMD, main };

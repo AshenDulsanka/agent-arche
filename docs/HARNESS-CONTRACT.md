@@ -37,8 +37,9 @@ changes. Their messages then name the project and give commands as
 `node "<home>/.claude/arche/arche.cjs" --project "<folder>" <command>`. Local state per project and session is in
 `<home>/.agent-arche/projects/` and is deleted after 30 days without use.
 
-`reviewBefore: ["text"]` holds back a shell command that contains one of these texts once, until the second look
-for the session's work is done.
+`reviewBefore: ["text"]` holds back a shell command that contains one of these texts until the second look for the
+session's work is done: the other provider's review finished, or the report of the fresh agent was recorded with
+`look <tree> <tree> --done`.
 
 ## Hooks (installed by the hooks scopes)
 

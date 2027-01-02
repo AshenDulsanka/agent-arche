@@ -7,6 +7,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const SOURCE = path.join(__dirname, '..', 'runtime', 'arche.cjs');
+const { commandEffects } = require(SOURCE);
 const code = (n, from = 0) => Array.from({ length: n }, (_, i) => `const v${from + i} = ${i};\n`).join('');
 
 function gitRepo(name) {
@@ -150,20 +151,30 @@ test('home repo: checks and the push gate run only in projects set up for agent-
   const checked = own.run(['--project', own.project.dir, 'check', '--full'], '');
   assert.strictEqual(checked.code, 0, checked.out);
   assert.deepStrictEqual(own.shell(push), {});
+  own.edit(path.join(own.project.dir, 'src', 'a.js'));
   own.project.write('src/a.js', 'const a = 2;\n');
   assert.match(own.hook('stop').reason, /failed/);
 });
 
 test('reviewBefore: work is reviewed before the command that hands it over', () => {
-  const { project, hook, edit, shell } = setup({ reviewBefore: ['Lane ready'] });
+  const { project, run, hook, edit, shell } = setup({ reviewBefore: ['Lane ready'] });
   const handover = 'orca send --subject "Lane ready x"';
   assert.deepStrictEqual(shell(handover), {}, 'nothing to review');
   edit(path.join(project.dir, 'src', 'new.js'));
   project.write('src/new.js', code(60));
   assert.deepStrictEqual(shell('orca send --subject "Lane started x"'), {});
-  const stopped = shell(handover).hookSpecificOutput;
-  assert.strictEqual(stopped.permissionDecision, 'deny');
-  assert.match(stopped.permissionDecisionReason, /Second look/);
+  const stopped = () => shell(handover).hookSpecificOutput;
+  assert.strictEqual(stopped().permissionDecision, 'deny');
+  assert.match(stopped().permissionDecisionReason, /Second look/, 'asking is not reviewing');
+  const look = stopped().permissionDecisionReason.match(/look ([0-9a-f]{40}) ([0-9a-f]{40})/).slice(1);
+  const review = (flags, text) => run(['--project', project.dir, 'look', ...look, ...flags], text);
+  assert.match(review([], 'Add the export').out, /--done/);
+  assert.ok(stopped(), 'reading the task is not reviewing');
+  hook('prompt', { prompt: 'and hand it over please' });
+  assert.ok(stopped(), 'a new message does not count as a review');
+  assert.strictEqual(review(['--done'], 'I could not read it').code, 1);
+  assert.ok(stopped());
+  assert.strictEqual(review(['--done'], 'No problems.\nREVIEW DONE\n').code, 0);
   assert.deepStrictEqual(shell(handover), {}, 'goes through afterwards');
   assert.deepStrictEqual(hook('stop'), {});
 });
@@ -273,4 +284,87 @@ test('home repo: a starting point without a source snapshot is reported', () => 
   const input = { session_id: 's', cwd: repo.dir, tool_name: 'Edit', tool_input: { file_path: path.join(project.dir, 'src', 'a.js') } };
   const answer = run(['hook', 'pre-tool'], input, repo.dir, { TEMP: nowhere, TMP: nowhere, TMPDIR: nowhere }).json();
   assert.ok(answer.systemMessage?.includes(project.dir));
+});
+
+test('commandEffects: which folders a command writes to and pushes from', () => {
+  const at = (name) => path.resolve('/work', name);
+  const [home, a, b] = ['home', 'a', 'b'].map(at);
+  const say = (command) => command.replace(/\b([AB])\b(?=["'/\s);]|$)/g, (_, name) => slashes(name === 'A' ? a : b));
+  const under = (places, root) => places.some((place) => place === root || place.startsWith(root + path.sep));
+  const cases = [
+    ['cp A/x.js B/x.js', 'b'], ['cp -r A/src -t B', 'b'], ['rsync -a A/ B/', 'b'], ['Copy-Item -Path A/x -Destination B/x', 'b'],
+    ['mv A/x.js B/x.js', 'ab'], ['rsync -a --remove-source-files A/ B/', 'ab'],
+    ['cat A/x.js > B/x.js', 'b'], ['git -C A diff > B/x.patch', 'b'], ['git -C A log | tee B/x', 'b'], ['git clone A B', 'b'],
+    ['cat A/x.js 2>/dev/null | grep "a > b"', ''], ['sed -n 5p A/x.js', ''], ['sed -i s/x/y/ A/x.js', 'a'], ['find A -name x', ''], ['find A -delete', 'a'],
+    ['cd A && make lint 2>&1 | tail -3', 'a'], ['(cd A && make); node x', 'a', true], ['pushd A; popd; node x', '', true],
+    ['D="B"; cat A/x > "$D/x"', 'b'], ['for d in A B; do touch $d/x; done', 'ab'], ['git -C A fetch', ''], ['git -C A worktree add B', ''],
+    ['cat > B/notes.md <<EOF\nrun node A/x.js\nEOF', 'b'], ['python - <<EOF\nopen("A/x", "w")\nEOF', 'a'],
+    ['cat A/x $(node B/x)', 'ab'], ['git -C A checkout main', 'a'],
+  ];
+  for (const [command, expected, ownToo] of cases) {
+    const { writes } = commandEffects(say(command), home);
+    assert.strictEqual(['a', 'b'].filter((name) => under(writes, at(name))).join(''), expected, command);
+    if (ownToo) assert.ok(under(writes, home), command);
+  }
+  const pushes = [
+    ['git push', [home]], ['git -C A push origin x', [a]], ['cd A && git push', [a]], ['pushd A; popd; git push', [home]], ['(cd A && make) && git push', [home]],
+    ['git -C A -C push push origin x', [path.join(a, 'push')]], ['git -C "A" -c x=y push; git -C B push', [a, b]], ['for d in A B; do git -C $d push; done', [a, b]],
+    ['D="A"; git -C "$D" push', [a]], ['cd B; cd ../a; git push', [a]], ['cd A && git commit -m "git push later"', []],
+  ];
+  for (const [command, expected] of pushes) {
+    const effects = commandEffects(say(command), home);
+    assert.deepStrictEqual(effects.pushes, expected, command);
+    assert.strictEqual(effects.unclearPush, false, command);
+  }
+  for (const command of ['git -C "$(cat x)" push', 'cd "$NOT_SET_HERE" && git push', 'cd - && git push', 'git --git-dir=A/.git push', 'GIT_DIR=A/.git git push']) {
+    assert.strictEqual(commandEffects(say(command), home).unclearPush, true, command);
+  }
+});
+
+test('home repo: a push from an unknown folder is stopped, and a quoted one in bash -c is still gated', () => {
+  const { project, shell } = setup();
+  assert.match(shell('git -C "$(cat where)" push').hookSpecificOutput.permissionDecisionReason, /cannot tell which project/);
+  project.write('.agent-arche/config.json', JSON.stringify({ checks: { full: 'node -e ""' } }));
+  project.commit();
+  assert.match(shell(`bash -c "git push" "${slashes(project.dir)}"`).hookSpecificOutput.permissionDecisionReason, /has not passed on this commit/);
+});
+
+test('home repo: a project a file was only copied from is not reviewed', () => {
+  const { project, hook, shell } = setup();
+  const target = gitRepo('target');
+  target.commit();
+  shell(`cp "${slashes(project.dir)}/src/a.js" "${slashes(target.dir)}/src/b.js"`);
+  project.write('src/new.js', code(60));
+  assert.deepStrictEqual(hook('stop'), {}, 'another chat changed the source');
+  target.write('src/new.js', code(60));
+  assert.strictEqual(hook('stop').decision, 'block');
+});
+
+test('home repo: a project folder that hangs cannot hang the hook', () => {
+  const { repo, project, run } = setup({ reviewBefore: ['Lane ready'] });
+  const slow = path.join(repo.dir, '.agent-arche', 'slow.cjs');
+  fs.writeFileSync(slow, `
+    const fs = require('fs'); const child = require('child_process');
+    const { existsSync } = fs; const { spawnSync } = child;
+    fs.existsSync = (file) => { if (String(file).startsWith(${JSON.stringify(project.dir)})) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60000); return existsSync(file); };
+    child.spawnSync = (name, args, options) => spawnSync(name, args, { ...options, ...(args.includes('pre-tool-projects') && { timeout: options.timeout / 13 }) });
+  `);
+  const command = (text) => run(['hook', 'pre-tool'], { session_id: 's', cwd: repo.dir, tool_name: 'Bash', tool_input: { command: text } }, repo.dir, { NODE_OPTIONS: `--require "${slashes(slow)}"` }).json();
+  const folder = slashes(project.dir);
+  const changed = command(`node "${folder}/build.js"`);
+  assert.match(changed.systemMessage, /took too long/);
+  assert.strictEqual(changed.hookSpecificOutput.permissionDecision, undefined, 'the command itself may run');
+  assert.match(command(`git -C "${folder}" push`).hookSpecificOutput.permissionDecisionReason, /took too long.*not run/);
+});
+
+test('home repo: a folder name with shell characters reaches the command unchanged', { skip: process.platform === 'win32' }, () => {
+  const { project, hook, edit } = setup();
+  const odd = `${project.dir}-it's $HOME \`x\``;
+  fs.renameSync(project.dir, odd);
+  edit(path.join(odd, 'src', 'new.js'));
+  fs.writeFileSync(path.join(odd, 'src', 'new.js'), code(60));
+  const [, command] = hook('stop').reason.match(/Run `(node .* look [0-9a-f]{40} [0-9a-f]{40})`/);
+  const res = spawnSync('sh', ['-c', command], { input: 'Add it', encoding: 'utf8' });
+  assert.strictEqual(res.status, 0, res.stderr);
+  assert.ok(res.stdout.includes(odd));
 });

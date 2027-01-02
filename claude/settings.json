@@ -28,7 +28,7 @@
     "UserPromptSubmit": [
       {
         "hooks": [
-          { "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/.claude/arche/arche.cjs", "hook", "prompt"], "timeout": 5 }
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/.claude/arche/arche.cjs", "hook", "prompt"], "timeout": 15 }
         ]
       }
     ],

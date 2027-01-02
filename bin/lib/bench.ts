@@ -229,8 +229,19 @@ export function removeManagedBlock(folder: string): void {
   }
 }
 
+export function dropOutsideLinks(folder: string): void {
+  const root = fs.realpathSync(folder);
+  for (const entry of [".agent-arche", ".agent-arche/.gitignore", ".agent-arche/config.json", "memory"]) {
+    const target = path.join(folder, entry);
+    if (!fs.lstatSync(target, { throwIfNoEntry: false })) continue;
+    const real = fs.existsSync(target) ? fs.realpathSync(target) : "";
+    if (!real.startsWith(root + path.sep)) fs.unlinkSync(target);
+  }
+}
+
 function installHarness(folder: string): void {
   for (const entry of HARNESS) fs.rmSync(path.join(folder, entry), { recursive: true, force: true });
+  dropOutsideLinks(folder);
   removeManagedBlock(folder);
   const cli = [...process.execArgv, process.argv[1], "--platform=claude", "--subagents", "--yes", "--no-init"];
   const run = spawnSync(process.execPath, cli, { cwd: folder, encoding: "utf8" });

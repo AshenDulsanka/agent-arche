@@ -113,7 +113,21 @@ function commandsAllowed() {
 function gitEnv(env, settings) {
   const from = Number(env.GIT_CONFIG_COUNT) || 0;
   const entries = settings.flatMap(([key, value], i) => [[`GIT_CONFIG_KEY_${from + i}`, key], [`GIT_CONFIG_VALUE_${from + i}`, value]]);
-  return { ...env, ...Object.fromEntries(entries), GIT_CONFIG_COUNT: String(from + settings.length), GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: 'none' };
+  return { ...env, ...Object.fromEntries(entries), GIT_CONFIG_COUNT: String(from + settings.length), GIT_WORK_TREE: ROOT, GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: 'none' };
+}
+
+function ownsGitDir(env) {
+  const ask = (...args) => {
+    const res = spawnSync('git', args, { cwd: ROOT, encoding: 'utf8', timeout: LIMITS.followMs, env });
+    return res.status === 0 ? res.stdout.replace(/\r?\n$/, '') : null;
+  };
+  const [dir, common] = ['--git-dir', '--git-common-dir'].map((name) => ask('rev-parse', name)).map((found) => found && realPath(path.resolve(ROOT, found)));
+  if (!dir || !common) return false;
+  if (inside(ROOT, dir)) return inside(ROOT, common);
+  const back = read(path.join(dir, 'gitdir'));
+  const linked = back && realPath(path.resolve(dir, back.trim())) === realPath(p('.git'));
+  const named = linked ? null : ask('config', '--file', path.join(dir, 'config'), 'core.worktree');
+  return inside(common, dir) && Boolean(linked || (named && realPath(path.resolve(dir, named)) === ROOT));
 }
 
 const guards = new Map();
@@ -121,7 +135,7 @@ function guardSettings() {
   if (guards.has(ROOT)) return guards.get(ROOT);
   const base = [['core.fsmonitor', 'false'], ['core.hooksPath', '/dev/null']];
   const res = spawnSync('git', ['config', '--list', '--show-scope', '--name-only', '-z'], { cwd: ROOT, encoding: 'utf8', timeout: LIMITS.followMs, env: gitEnv(process.env, base) });
-  if (res.status !== 0) return null;
+  if (res.status !== 0 || !ownsGitDir(gitEnv(process.env, base))) return null;
   const parts = res.stdout.split('\0');
   const own = parts.filter((_, i) => i % 2 === 1 && /^(local|worktree)$/.test(parts[i - 1]));
   const names = (kind) => [...new Set(own.filter((key) => key.startsWith(`${kind}.`) && key.lastIndexOf('.') > kind.length).map((key) => key.slice(0, key.lastIndexOf('.'))))];
@@ -140,7 +154,10 @@ function guardedGit(args, env) {
 }
 
 function readOwn(file) {
-  return inOtherProject() && fs.existsSync(file) && !inside(ROOT, file) ? null : read(file);
+  if (!inOtherProject()) return read(file);
+  const real = realPath(file);
+  const text = inside(ROOT, real) ? read(real) : null;
+  return realPath(file) === real ? text : null;
 }
 
 function git(args, opts = {}) {
@@ -269,8 +286,7 @@ const OLD_FIELDS = ['kind', 'summary', 'review_after', 'verified_commit', 'last_
 const OLD_STATUS = { active: 'stable', superseded: 'deprecated' };
 
 function loadCards() {
-  return cardFiles().filter((file) => readOwn(file) !== null).map((file) => {
-    const text = read(file);
+  return cardFiles().map((file) => ({ file, text: readOwn(file) })).filter(({ text }) => text !== null || !inOtherProject()).map(({ file, text }) => {
     const fm = parseFrontmatter(text);
     const d = fm ? fm.data : {};
     const list = (v) => (Array.isArray(v) ? v : v ? [v] : []);
@@ -841,6 +857,18 @@ function forgetOldProjects() {
   }
 }
 
+function skippedOnce(session) {
+  if (!config().skippedChecks) return '';
+  const told = SESSION_FILE(session).replace(/\.json$/, '.told');
+  try {
+    fs.mkdirSync(path.dirname(told), { recursive: true });
+    fs.writeFileSync(told, '', { flag: 'wx' });
+  } catch (error) {
+    if (error.code === 'EEXIST') return '';
+  }
+  return skippedNote();
+}
+
 function followProject(session) {
   const start = startingPoint();
   const ready = Boolean(start?.base?.tree) && !outOfTime();
@@ -856,7 +884,7 @@ function followProject(session) {
   const manifest = readOwn(p('memory', 'manifest.md'));
   const incomplete = ready ? '' : `agent-arche could not take a full starting point of ${ROOT}, so this session gets no second look and no test guard there.`;
   return {
-    warning: [incomplete, config().skippedChecks && skippedNote()].filter(Boolean).join('\n'),
+    warning: [incomplete, skippedOnce(session)].filter(Boolean).join('\n'),
     note: manifest ? `Memory of ${ROOT}:\n${manifest.trim().slice(0, LIMITS.manifestChars)}\nMore: \`${archeCmd()} mem query "<task>"\`.` : '',
   };
 }
@@ -1345,7 +1373,7 @@ function projectsAnswer(input) {
   if (!HOME || !input.session_id || process.env.ARCHE_REVIEWER) return emit({});
   const followed = followProjects(input.session_id, new Set(effects.writes.map(projectAt).filter(Boolean)));
   const pushed = pushing ? [...new Set((effects.pushes || []).map(projectAt).filter(Boolean))] : [];
-  const skipped = pushed.map((root) => inProject(root, () => (config().skippedChecks ? skippedNote() : ''))).filter((note) => note && !followed.warning.includes(note));
+  const skipped = pushed.map((root) => inProject(root, () => skippedOnce(input.session_id)));
   return tell({ ...followed, warning: [followed.warning, ...skipped].filter(Boolean).join('\n') });
 }
 

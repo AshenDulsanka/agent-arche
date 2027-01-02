@@ -40,7 +40,8 @@ changes. Their messages then name the project and give commands as
 `runCommandsIn: ["<folder>"]` in the home repo's config or in `~/.agent-arche/config.json` allows the check commands
 and the push gate of followed projects in these folders. The same key in a followed project's own config is ignored.
 Outside these folders the runtime's Git calls also ignore the project's `core.fsmonitor`, `core.hooksPath`, filters,
-external diff and textconv programs, submodule changes and lazy fetches. What stays open: Git commands the agent runs
+external diff and textconv programs, `core.worktree`, submodule changes and lazy fetches. A project whose `.git` points into
+another repository that does not know it as a worktree is not followed, which is said. What stays open: Git commands the agent runs
 itself use the project's settings, as they would without agent-arche, and a followed project can still turn its own
 second look off with `secondLookLines: 0`.
 

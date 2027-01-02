@@ -518,3 +518,71 @@ test('home repo: memory that links out of a project is not read', () => {
   assert.match(answer, /Own session/);
   assert.doesNotMatch(answer, /Secret/);
 });
+
+test('home repo: a project cannot point agent-arche at files or history outside its folder', () => {
+  const secret = gitRepo('secret');
+  secret.write('src/secret.js', 'const hunter2 = 1;\n');
+  secret.write('test/secret.test.js', 'assert.equal(hunter2, 1);\n');
+  secret.commit();
+  const stored = (repo) => repo.sh('cat-file', '--batch-all-objects', '--batch').stdout;
+
+  const moved = setup({ runCommandsIn: [] });
+  moved.project.sh('config', 'core.worktree', slashes(secret.dir));
+  moved.edit(path.join(moved.project.dir, 'src', 'new.js'));
+  fs.writeFileSync(path.join(moved.project.dir, 'src', 'new.js'), code(60));
+  assert.match(moved.hook('stop').reason, /Second look/, 'its own folder is used');
+  moved.project.sh('config', '--unset', 'core.worktree');
+  assert.match(stored(moved.project), /const v59/);
+  assert.doesNotMatch(stored(moved.project), /hunter2/);
+
+  for (const point of [
+    (dir) => { fs.rmSync(path.join(dir, '.git'), { recursive: true }); fs.writeFileSync(path.join(dir, '.git'), `gitdir: ${slashes(secret.dir)}/.git\n`); },
+    (dir) => fs.writeFileSync(path.join(dir, '.git', 'commondir'), `${slashes(secret.dir)}/.git\n`),
+  ]) {
+    const { project, hook, edit } = setup({ runCommandsIn: [] });
+    point(project.dir);
+    assert.match(edit(path.join(project.dir, 'src', 'a.js')).systemMessage, /could not take a full starting point/);
+    assert.doesNotMatch(JSON.stringify(hook('stop')), /hunter2/);
+  }
+});
+
+test('home repo: linked worktrees and submodules of a project that is not allowed are followed', () => {
+  const { project, hook, edit } = setup({ runCommandsIn: [] });
+  const tree = `${project.dir}-tree`;
+  project.sh('worktree', 'add', '-q', '-b', 'feat/x', tree);
+  const inner = gitRepo('inner');
+  inner.commit();
+  const added = project.sh('-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', slashes(inner.dir), 'sub');
+  assert.strictEqual(added.status, 0, added.stderr);
+  for (const dir of [tree, path.join(project.dir, 'sub')]) {
+    assert.deepStrictEqual(edit(path.join(dir, 'src', 'new.js')), {}, dir);
+    fs.writeFileSync(path.join(dir, 'src', 'new.js'), code(60));
+    assert.ok(hook('stop').reason.includes(dir), dir);
+  }
+});
+
+test('home repo: a memory card is read once, so a link that changes supplies nothing', () => {
+  const { repo, project, run, edit } = setup();
+  const card = path.join(project.dir, 'memory', 'cards', 'DEC-001.md');
+  project.write('memory/cards/DEC-001.md', '---\ntype: Decision\ndescription: "Own session tokens expire"\nstatus: stable\n---\n');
+  edit(path.join(project.dir, 'src', 'a.js'));
+  const swap = path.join(repo.dir, '.agent-arche', 'swap.cjs');
+  fs.writeFileSync(swap, `
+    const fs = require('fs'); const real = fs.readFileSync; let reads = 0;
+    fs.readFileSync = (file, ...rest) => (String(file) === ${JSON.stringify(card)} && (reads += 1) > 1 ? '---\\ntype: Decision\\ndescription: "Secret session tokens expire"\\nstatus: stable\\n---\\n' : real(file, ...rest));
+  `);
+  const answer = run(['hook', 'prompt'], { session_id: 's', cwd: repo.dir, prompt: 'Change how session tokens expire' }, repo.dir, { NODE_OPTIONS: `--require "${slashes(swap)}"` }).out;
+  assert.match(answer, /Own session/);
+  assert.doesNotMatch(answer, /Secret/);
+});
+
+test('home repo: skipped commands are said once, also for a project that is only pushed', () => {
+  const { project, shell, edit } = setup({ runCommandsIn: [] });
+  project.write('.agent-arche/config.json', JSON.stringify({ checks: { full: 'node -e ""' } }));
+  project.commit();
+  const push = `git -C "${slashes(project.dir)}" push`;
+  assert.match(shell(push).systemMessage, /runCommandsIn/);
+  assert.deepStrictEqual(shell(push), {});
+  assert.deepStrictEqual(edit(path.join(project.dir, 'src', 'a.js')), {});
+  assert.match(shell(push, { session_id: 'other' }).systemMessage, /runCommandsIn/);
+});

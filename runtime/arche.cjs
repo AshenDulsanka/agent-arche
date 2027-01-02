@@ -9,6 +9,7 @@
 try { require('module').enableCompileCache?.(); } catch { /* older Node */ }
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { spawnSync } = require('child_process');
@@ -649,7 +650,7 @@ function rememberSessionStart(input) {
   local.sessionStart = Object.fromEntries([...keep, [input.session_id, key]]);
   const head = git(['rev-parse', '--short', 'HEAD']);
   if (head) {
-    const base = { head, lines: changedLines(head), dirtyTests: savedVersions(workingTreeFiles().filter((f) => TEST_FILE.test(f))), askedTests: '' };
+    const base = { head, tree: snapshot(), dirtyTests: savedVersions(workingTreeFiles().filter((f) => TEST_FILE.test(f))), askedTests: '' };
     local.reviewBase = Object.fromEntries([...Object.entries(local.reviewBase || {}).slice(-9), [input.session_id, base]]);
   }
   writeJson(LOCAL_FILE(), local);
@@ -688,7 +689,7 @@ function allowNextLook(session) {
   const local = readJson(LOCAL_FILE(), {});
   const base = (local.reviewBase || {})[session];
   if (!base?.looked) return;
-  local.reviewBase[session] = { ...base, looked: false, lines: changedLines(base.head) };
+  local.reviewBase[session] = { ...base, looked: false, tree: snapshot() };
   writeJson(LOCAL_FILE(), local);
 }
 
@@ -865,10 +866,26 @@ const TEST_FILE = /(?:(?:^|\/)(?:tests?|__tests__|specs?)\/.*|[._-](?:test|spec|
 const NOT_A_CHECK = /^(?:$|[{}()[\];,]+$|\/\/|\/?\*|#|import\b|from\b|(?:const|let|var)\b.*\brequire\()/;
 
 // Source lines added or removed since a commit, with new files counted in full.
-function changedLines(ref) {
-  const tracked = lines(git(['diff', '--numstat', '--no-ext-diff', ref])).map((l) => l.split('\t'));
-  const count = tracked.filter(([, , f]) => SOURCE_EXT.test(f)).reduce((n, [add, del]) => n + (Number(add) || 0) + (Number(del) || 0), 0);
-  return sourceFiles(untrackedFiles() || []).reduce((n, f) => n + (read(p(f)) || '').split('\n').length - 1, count);
+function snapshot() {
+  const index = path.join(os.tmpdir(), `arche-index-${process.pid}`);
+  const env = { ...process.env, GIT_INDEX_FILE: index };
+  try {
+    const current = path.resolve(ROOT, git(['rev-parse', '--git-path', 'index']) || '');
+    if (fs.existsSync(current)) fs.copyFileSync(current, index);
+    const input = sourceFiles(untrackedFiles() || []).join('\0');
+    const added = git(['add', '--update', '--', '.'], { env }) !== null && (!input || git(['add', '--pathspec-from-file=-', '--pathspec-file-nul'], { env: { ...env, GIT_LITERAL_PATHSPECS: '1' }, input }) !== null);
+    return added ? git(['write-tree'], { env }) : null;
+  } catch {
+    return null;
+  } finally {
+    fs.rmSync(index, { force: true });
+  }
+}
+
+function linesBetween(before, after) {
+  if (!before || !after) return 0;
+  return lines(git(['diff', '--numstat', '--no-ext-diff', before, after])).map((l) => l.split('\t'))
+    .filter(([, , f]) => SOURCE_EXT.test(f)).reduce((n, [add, del]) => n + (Number(add) || 0) + (Number(del) || 0), 0);
 }
 
 // Keeps today's content of uncommitted files in the Git object store: file -> blob, null when deleted.
@@ -913,15 +930,15 @@ const LOOKER = {
   codex: () => 'one fresh agent',
 };
 
-function secondLook(head, count) {
+function secondLook(diff, count) {
   return [
     'Second look before you finish. Start both of these now, side by side:',
-    '1. The full test suites that have not run on this code yet, integration tests included, in one background command. Nothing else runs them, so do not wait for them first.',
+    '1. The full test suites that have not run on this code yet, integration tests included, in one background command. Nothing else runs them, so do not wait for them first. Failures in the new test file of the agent below do not count. If that run needs a database, port or folder that only one run can use, tell the agent how to see that it has ended and to run its own tests after that.',
     `2. Start ${LOOKER[PLATFORM]('opus')} that has not seen this work, and give it the user's request word for word and this task:`,
-    `"Read \`git diff ${head}\` and the untracked files, then the code around them, several files per step. Go through the request sentence by sentence and report each point that is missing or only partly done. Follow every new or changed value, field and rule to each place that stores, checks, sends or shows it, database constraints and migrations included. Then try to break it: two people at once, retries, late or repeated calls, expired sessions and deadlines, deleted and restored records, every role, ids that belong to someone else. Do not stop at reading: collect your suspicions, write a small test for each in one new test file, and run that file with the project's own test command. The full suites, lint and type checks already run elsewhere, so leave them out. Report only what you proved, with file:line and the output you saw, and what you could not run. No style remarks. Do not change the work itself. Keep in your file only the tests that fail because of a proven problem, stating the right behaviour, and name the file."`,
+    `"Read \`${diff}\`, which is this work, and the untracked files it leaves out, such as new SQL or settings files (\`git status\`), then the code around them, several files per step. Go through the request sentence by sentence and report each point that is missing or only partly done. Follow every new or changed value, field and rule to each place that stores, checks, sends or shows it, database constraints and migrations included. Then try to break it: two people at once, retries, late or repeated calls, expired sessions and deadlines, deleted and restored records, every role, ids that belong to someone else. Do not stop at reading: collect your suspicions, write a small test for each in one new test file, and run that file with the project's own test command. The full suites, lint and type checks already run elsewhere, so leave them out. Report only what you proved, with file:line and the output you saw, and what you could not run. No style remarks. Do not change the work itself. Keep in your file only the tests that fail because of a proven problem, stating the right behaviour, and name the file."`,
     'Fix every proven finding, all in one go, until its tests pass. Then move those tests into the project\'s test files and delete the extra file. A missing request point, lost or leaked data, wrong money or a broken permission is never a decision for the user: fix it, also when it is extra work. Ask the user only when the request allows both answers and neither breaks anything. While you fix, run only the tests of what you touch.',
     count < LIMITS.largeChangeLines ? 'This change is small, so one look is enough: do not start another for the fixes.' : `If a finding was that serious, fixes can break something new: start ${LOOKER[PLATFORM]('sonnet')}, not the first one again. Give it each finding, what you changed for it and in which files, and the same way of working, but only to break those fixes and what they touch. Fix what it proves. There is no third look. Without such a finding, skip this.`,
-    'At the end run the full suites and the checks once on the final code, in one command. After a failure rerun only what failed.',
+    'If you changed code after the full suites started, run them and the checks once more on the final code, in one command; otherwise their first result counts. After a failure rerun only what failed.',
   ].join('\n');
 }
 
@@ -943,9 +960,10 @@ function reviewQuestion(session) {
     ].join('\n'));
   }
   const min = config().secondLookLines;
-  const count = changedLines(base.head);
-  const look = min > 0 && !base.looked && count - base.lines >= min;
-  if (look) asks.push(secondLook(base.head, count - base.lines));
+  const now = min > 0 && !base.looked ? snapshot() : null;
+  const count = linesBetween(base.tree, now);
+  const look = now !== null && count >= min;
+  if (look) asks.push(secondLook(`git diff ${base.tree} ${now}`, count));
   if (!asks.length) return null;
   asks.push(FULL_REPORT);
   const fresh = readJson(LOCAL_FILE(), {});

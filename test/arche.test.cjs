@@ -374,7 +374,8 @@ test('second look: asked once per sizeable change, again only after another one'
   assert.match(look.reason, /full test suites .* background/, 'the suites run next to the reviewer, not before it');
   assert.match(look.reason, /move those tests into the project's test files/, 'proofs are kept, not written again');
   assert.match(look.reason, /never a decision for the user/, 'missing points are fixed, not handed back');
-  assert.match(look.reason, new RegExp(r.sh('rev-parse', '--short', 'HEAD').stdout.trim()));
+  const [, diff] = look.reason.match(/git (diff [0-9a-f]{40} [0-9a-f]{40})/);
+  assert.match(r.sh(...diff.split(' '), '--stat').stdout, /src\/new\.js/, 'the reviewer sees new files too');
   assert.match(look.reason, /one look is enough/, 'a small change gets no look at the fixes');
   r.write('src/new.js', r.lines(130));
   assert.deepStrictEqual(r.stop('l'), {}, 'fixing its findings does not start another');
@@ -385,12 +386,23 @@ test('second look: asked once per sizeable change, again only after another one'
   assert.deepStrictEqual(r.stop('l'), {}, 'a background task ending is not a new request');
   r.run(['hook', 'prompt'], { session_id: 'l', prompt: 'now add the export' });
   assert.deepStrictEqual(r.stop('l'), {}, 'a new request without new work');
-  r.write('src/export.js', r.lines(260));
+  r.write('src/more.js', r.lines(1000, 5000));
   const second = r.stop('l');
   assert.strictEqual(second.decision, 'block', 'the work for the next request gets its own look');
   assert.match(second.reason, /no third look/, 'serious fixes in a large change get one more look');
   r.write('src/new.js', r.lines(500));
   assert.deepStrictEqual(r.stop('l'), {}, 'fixes after the last look do not start another');
+});
+
+test('second look: leaves the index alone and never stores files that are not source', () => {
+  const r = reviewRepo();
+  r.start('i');
+  r.write('src/new.js', r.lines(60));
+  r.write('notes.env', 'SECRET=1');
+  const before = r.sh('status', '--porcelain').stdout;
+  const [, diff] = r.stop('i').reason.match(/git (diff [0-9a-f]{40} [0-9a-f]{40})/);
+  assert.strictEqual(r.sh('status', '--porcelain').stdout, before);
+  assert.doesNotMatch(r.sh(...diff.split(' ')).stdout, /SECRET/);
 });
 
 test('second look: work from before the session does not count, and it can be turned off', () => {

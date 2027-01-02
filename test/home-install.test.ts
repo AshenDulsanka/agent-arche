@@ -32,3 +32,20 @@ test("--home installs hooks without skills, keeps what is there, and an update k
   assert.notStrictEqual(fs.readFileSync(path.join(cwd, ".claude", "arche", "arche.cjs"), "utf8"), "old");
   assert.strictEqual(json(".agent-arche/config.json").home, true);
 });
+
+test("--home keeps the skills and the wider scope of an existing install unless told otherwise", () => {
+  const meta = (cwd: string) => JSON.parse(fs.readFileSync(path.join(cwd, ".claude", "agent-arche.json"), "utf8"));
+  const installed = () => {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "home-install-"));
+    install(cwd, "--skills-memory", "--select-skills=git,tdd");
+    return cwd;
+  };
+  const kept = installed();
+  install(kept, "--home");
+  assert.deepStrictEqual(meta(kept).selectedSkills.sort(), ["git", "tdd"]);
+  assert.strictEqual(meta(kept).scope, "skills-memory");
+  const named = installed();
+  install(named, "--home", "--skills-hooks", "--select-skills=git");
+  assert.deepStrictEqual(meta(named).selectedSkills, ["git"]);
+  assert.strictEqual(meta(named).scope, "skills-hooks");
+});

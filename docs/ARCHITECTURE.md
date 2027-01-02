@@ -38,7 +38,7 @@ flowchart TB
 |---|---|---|---|
 | SessionStart | yes | yes | Two working rules (few full steps; tests and a check against the request), routing line, check reminder, manifest, stale-card count, handoff pointer |
 | UserPromptSubmit | yes | yes | Up to 3 memory summaries, only on a clear match |
-| PreToolUse (shell) | yes | yes | Blocks destructive commands and `.env` reads; push gate |
+| PreToolUse (shell, edits) | yes | yes | Shell: blocks destructive commands and `.env` reads; push gate; handover wait. Shell and edits in a home repo: takes the starting point of a project before its first change |
 | PostToolUse (edits) | yes | yes (`apply_patch`) | Per-file lint when `checks.file` is set |
 | Stop | yes | yes | Fast checks (cached), test guard, second look, memory check, one deslop reminder |
 | PreCompact | yes | yes | What compaction must keep |

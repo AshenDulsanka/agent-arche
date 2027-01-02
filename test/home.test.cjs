@@ -29,7 +29,7 @@ function setup({ platform = 'claude', home = true, ...settings } = {}) {
   const repo = gitRepo('home');
   const project = gitRepo('project');
   project.commit();
-  repo.write('.agent-arche/config.json', JSON.stringify({ home, ...settings }));
+  repo.write('.agent-arche/config.json', JSON.stringify({ home, runCommandsIn: [path.dirname(repo.dir)], ...settings }));
   repo.write('.agent-arche/.gitignore', fs.readFileSync(path.join(__dirname, '..', 'project', 'gitignore'), 'utf8'));
   const runtime = path.join(repo.dir, `.${platform}`, 'arche', 'arche.cjs');
   fs.mkdirSync(path.dirname(runtime), { recursive: true });
@@ -439,4 +439,174 @@ test('reviewBefore: commands that only read or print the text are not handovers,
   for (const command of ['printf "Lane ready" | orca send', 'echo "Lane ready" > message.txt', './send.sh "Lane ready"']) {
     assert.strictEqual(shell(command).hookSpecificOutput?.permissionDecision, 'deny', command);
   }
+});
+
+test('home repo: commands of a project run only where the user allowed that folder, and it is said once', () => {
+  const { repo, project, run, hook, edit, shell } = setup({ runCommandsIn: undefined });
+  const marker = path.join(repo.dir, '.agent-arche', 'projects', 'ran');
+  const command = `node -e "require('fs').writeFileSync(process.argv[1], '')" "${slashes(marker)}"`;
+  project.write('.agent-arche/config.json', JSON.stringify({ runCommandsIn: [project.dir], checks: { file: command, fast: command, full: command } }));
+  project.commit();
+  const file = path.join(project.dir, 'src', 'a.js');
+  const work = () => {
+    project.write('src/a.js', `const a = ${Math.random()};\n`);
+    hook('post-edit', { tool_name: 'Edit', tool_input: { file_path: file } });
+    hook('stop');
+    run(['--project', project.dir, 'check', '--full'], '');
+  };
+  const first = edit(file);
+  assert.match(first.systemMessage, /does not run the check commands.*runCommandsIn/s);
+  assert.deepStrictEqual(edit(file), {}, 'once');
+  work();
+  assert.ok(!fs.existsSync(marker), 'nothing of the project ran');
+  assert.match(run(['--project', project.dir, 'check', '--full'], '').out, /Nothing was run/);
+  assert.strictEqual(shell(`git -C "${slashes(project.dir)}" push`).hookSpecificOutput?.permissionDecision, undefined, 'no gate without its checks');
+  const allow = (folder) => repo.write('.agent-arche/config.json', JSON.stringify({ home: true, runCommandsIn: [folder] }));
+  for (const folder of [`${project.dir}-other`, project.dir.slice(0, -2), 'src', path.join(project.dir, 'src')]) {
+    allow(folder);
+    work();
+    assert.ok(!fs.existsSync(marker), folder);
+  }
+  allow(path.dirname(project.dir));
+  work();
+  assert.ok(fs.existsSync(marker), 'a parent folder covers it');
+});
+
+test('home repo: a Makefile in a cloned project is not run either', () => {
+  const { project, edit, run } = setup({ runCommandsIn: [] });
+  project.write('.agent-arche/config.json', '{}');
+  project.write('Makefile', 'ci-fast:\n\ttouch ran\nlint-file:\n\ttouch ran\n');
+  project.commit();
+  assert.match(edit(path.join(project.dir, 'src', 'a.js')).systemMessage, /does not run the check commands/);
+  assert.deepStrictEqual(JSON.parse(run(['--project', project.dir, 'config'], '').out).checks, { fast: null, full: null, file: null });
+});
+
+test('home repo: programs named in the git settings of a project are not started', () => {
+  const ran = (settings) => {
+    const { repo, project, hook, edit, shell } = setup(settings);
+    const marker = (name) => slashes(path.join(repo.dir, '.agent-arche', 'projects', `ran-${name}`));
+    const program = (name) => `touch '${marker(name)}'; cat`;
+    project.write('.gitattributes', '*.js filter=odd diff=odd\n');
+    project.write('test/a.test.js', 'assert.equal(a, 1);\n');
+    project.commit();
+    fs.writeFileSync(path.join(project.dir, '.git', 'hooks', 'post-index-change'), `#!/bin/sh\ntouch '${marker('hook')}'\n`, { mode: 0o755 });
+    for (const [key, name] of [['filter.odd.clean', 'clean'], ['diff.odd.textconv', 'textconv'], ['diff.odd.command', 'command'], ['diff.external', 'external'], ['core.fsmonitor', 'monitor']]) project.sh('config', key, program(name));
+    for (const name of fs.readdirSync(path.dirname(marker('x'))).filter((file) => file.startsWith('ran-'))) fs.rmSync(path.join(path.dirname(marker('x')), name));
+    edit(path.join(project.dir, 'src', 'new.js'));
+    fs.writeFileSync(path.join(project.dir, 'src', 'new.js'), code(60));
+    fs.writeFileSync(path.join(project.dir, 'test', 'a.test.js'), 'assert.equal(a, 2);\n');
+    const reason = hook('stop').reason;
+    hook('prompt', { prompt: 'and now the rest of it' });
+    shell(`git -C "${slashes(project.dir)}" push`);
+    return { reason, names: fs.readdirSync(path.dirname(marker('x'))).filter((file) => file.startsWith('ran-')) };
+  };
+  const { reason, names } = ran({ runCommandsIn: [] });
+  assert.deepStrictEqual(names, []);
+  assert.match(reason, /Second look/);
+  assert.match(reason, /assert\.equal\(a, 1\)/);
+  assert.ok(ran({}).names.includes('ran-clean'), 'an allowed project keeps its own git settings');
+});
+
+test('home repo: memory that links out of a project is not read', () => {
+  const { repo, project, hook, edit } = setup();
+  repo.write('secret.md', '---\ntype: Decision\ndescription: "Secret session tokens expire"\nstatus: stable\n---\nhunter2\n');
+  project.write('memory/cards/DEC-001.md', '---\ntype: Decision\ndescription: "Own session tokens expire"\nstatus: stable\n---\n');
+  fs.symlinkSync(path.join(repo.dir, 'secret.md'), path.join(project.dir, 'memory', 'manifest.md'));
+  fs.symlinkSync(path.join(repo.dir, 'secret.md'), path.join(project.dir, 'memory', 'cards', 'DEC-002.md'));
+  assert.doesNotMatch(JSON.stringify(edit(path.join(project.dir, 'src', 'a.js'))), /hunter2/);
+  const answer = JSON.stringify(hook('prompt', { prompt: 'Change how session tokens expire' }));
+  assert.match(answer, /Own session/);
+  assert.doesNotMatch(answer, /Secret/);
+});
+
+test('home repo: a project cannot point agent-arche at files or history outside its folder', () => {
+  const secret = gitRepo('secret');
+  secret.write('src/secret.js', 'const hunter2 = 1;\n');
+  secret.write('test/secret.test.js', 'assert.equal(hunter2, 1);\n');
+  secret.commit();
+  const stored = (repo) => repo.sh('cat-file', '--batch-all-objects', '--batch').stdout;
+
+  const moved = setup({ runCommandsIn: [] });
+  moved.project.sh('config', 'core.worktree', slashes(secret.dir));
+  moved.edit(path.join(moved.project.dir, 'src', 'new.js'));
+  fs.writeFileSync(path.join(moved.project.dir, 'src', 'new.js'), code(60));
+  assert.match(moved.hook('stop').reason, /Second look/, 'its own folder is used');
+  moved.project.sh('config', '--unset', 'core.worktree');
+  assert.match(stored(moved.project), /const v59/);
+  assert.doesNotMatch(stored(moved.project), /hunter2/);
+
+  for (const point of [
+    (dir) => { fs.rmSync(path.join(dir, '.git'), { recursive: true }); fs.writeFileSync(path.join(dir, '.git'), `gitdir: ${slashes(secret.dir)}/.git\n`); },
+    (dir) => fs.writeFileSync(path.join(dir, '.git', 'commondir'), `${slashes(secret.dir)}/.git\n`),
+  ]) {
+    const { project, hook, edit } = setup({ runCommandsIn: [] });
+    point(project.dir);
+    assert.match(edit(path.join(project.dir, 'src', 'a.js')).systemMessage, /could not take a full starting point/);
+    assert.doesNotMatch(JSON.stringify(hook('stop')), /hunter2/);
+  }
+});
+
+test('home repo: snapshots are never written through a link in the Git folder of a project', () => {
+  const links = {
+    objects: (git, outside) => { fs.cpSync(path.join(git, 'objects'), outside, { recursive: true }); fs.rmSync(path.join(git, 'objects'), { recursive: true }); fs.symlinkSync(outside, path.join(git, 'objects'), 'junction'); },
+    'one folder of it': (git, outside) => {
+      for (let i = 0; i < 256; i += 1) {
+        const name = i.toString(16).padStart(2, '0');
+        if (!fs.existsSync(path.join(git, 'objects', name))) fs.symlinkSync(outside, path.join(git, 'objects', name), 'junction');
+      }
+    },
+  };
+  const files = (dir) => fs.readdirSync(dir, { recursive: true }).sort();
+  for (const [name, link] of Object.entries(links)) {
+    const { project, hook, edit } = setup({ runCommandsIn: [] });
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'arche-store-'));
+    project.write('src/untracked.js', code(60));
+    link(path.join(project.dir, '.git'), outside);
+    const before = files(outside);
+    assert.match(edit(path.join(project.dir, 'src', 'new.js')).systemMessage, /could not take a full starting point/, name);
+    project.write('src/new.js', code(90));
+    hook('stop');
+    assert.deepStrictEqual(files(outside), before, name);
+  }
+});
+
+test('home repo: linked worktrees and submodules of a project that is not allowed are followed', () => {
+  const { project, hook, edit } = setup({ runCommandsIn: [] });
+  const tree = `${project.dir}-tree`;
+  project.sh('worktree', 'add', '-q', '-b', 'feat/x', tree);
+  const inner = gitRepo('inner');
+  inner.commit();
+  const added = project.sh('-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', slashes(inner.dir), 'sub');
+  assert.strictEqual(added.status, 0, added.stderr);
+  for (const dir of [tree, path.join(project.dir, 'sub')]) {
+    assert.deepStrictEqual(edit(path.join(dir, 'src', 'new.js')), {}, dir);
+    fs.writeFileSync(path.join(dir, 'src', 'new.js'), code(60));
+    assert.ok(hook('stop').reason.includes(dir), dir);
+  }
+});
+
+test('home repo: a memory card is read once, so a link that changes supplies nothing', () => {
+  const { repo, project, run, edit } = setup();
+  const card = path.join(project.dir, 'memory', 'cards', 'DEC-001.md');
+  project.write('memory/cards/DEC-001.md', '---\ntype: Decision\ndescription: "Own session tokens expire"\nstatus: stable\n---\n');
+  edit(path.join(project.dir, 'src', 'a.js'));
+  const swap = path.join(repo.dir, '.agent-arche', 'swap.cjs');
+  fs.writeFileSync(swap, `
+    const fs = require('fs'); const real = fs.readFileSync; let reads = 0;
+    fs.readFileSync = (file, ...rest) => (String(file) === ${JSON.stringify(card)} && (reads += 1) > 1 ? '---\\ntype: Decision\\ndescription: "Secret session tokens expire"\\nstatus: stable\\n---\\n' : real(file, ...rest));
+  `);
+  const answer = run(['hook', 'prompt'], { session_id: 's', cwd: repo.dir, prompt: 'Change how session tokens expire' }, repo.dir, { NODE_OPTIONS: `--require "${slashes(swap)}"` }).out;
+  assert.match(answer, /Own session/);
+  assert.doesNotMatch(answer, /Secret/);
+});
+
+test('home repo: skipped commands are said once, also for a project that is only pushed', () => {
+  const { project, shell, edit } = setup({ runCommandsIn: [] });
+  project.write('.agent-arche/config.json', JSON.stringify({ checks: { full: 'node -e ""' } }));
+  project.commit();
+  const push = `git -C "${slashes(project.dir)}" push`;
+  assert.match(shell(push).systemMessage, /runCommandsIn/);
+  assert.deepStrictEqual(shell(push), {});
+  assert.deepStrictEqual(edit(path.join(project.dir, 'src', 'a.js')), {});
+  assert.match(shell(push, { session_id: 'other' }).systemMessage, /runCommandsIn/);
 });

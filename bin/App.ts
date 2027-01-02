@@ -410,6 +410,11 @@ export async function runApp({
     if (yes && !platform) throw new Error("--yes needs --platform=claude or --platform=codex.");
     platform = await choosePlatform(platform) ?? undefined;
     if (!platform) return 0;
+    if (home) {
+      const installed = readMeta(path.join(cwd, platform === "claude" ? ".claude" : ".codex"));
+      selectedSkills ??= installed?.selectedSkills ?? [];
+      scope ??= installed && scopeHasHooks(installed.scope) ? installed.scope : "skills-hooks";
+    }
     scope = await chooseScope(scope ?? (yes ? "skills-memory" : undefined)) ?? undefined;
     if (!scope) return 0;
     // --yes takes the defaults for anything not given on the command line.

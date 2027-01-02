@@ -96,10 +96,79 @@ function within(ms, fn) {
   try { return fn(); } finally { deadline = before; }
 }
 
+function inside(folder, file) {
+  const [outer, inner] = [realPath(folder), realPath(file)];
+  return inner === outer || inner.startsWith(outer.endsWith(path.sep) ? outer : outer + path.sep);
+}
+
+function commandsAllowed() {
+  if (!inOtherProject()) return true;
+  const folders = [path.join(HOME, '.agent-arche', 'config.json'), USER_CONFIG()].flatMap((file) => readJson(file, {}).runCommandsIn || []);
+  return folders.some((folder) => {
+    const full = String(folder).replace(/^~(?=[\\/]|$)/, os.homedir());
+    return path.isAbsolute(full) && inside(full, ROOT);
+  });
+}
+
+function gitEnv(env, settings) {
+  const from = Number(env.GIT_CONFIG_COUNT) || 0;
+  const entries = settings.flatMap(([key, value], i) => [[`GIT_CONFIG_KEY_${from + i}`, key], [`GIT_CONFIG_VALUE_${from + i}`, value]]);
+  return { ...env, ...Object.fromEntries(entries), GIT_CONFIG_COUNT: String(from + settings.length), GIT_WORK_TREE: ROOT, GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: 'none' };
+}
+
+function hasNoLinks(folder) {
+  try { return fs.readdirSync(folder, { withFileTypes: true }).every((entry) => !entry.isSymbolicLink()); } catch { return false; }
+}
+
+function ownsGitDir(env) {
+  const ask = (...args) => {
+    const res = spawnSync('git', args, { cwd: ROOT, encoding: 'utf8', timeout: LIMITS.followMs, env });
+    return res.status === 0 ? res.stdout.replace(/\r?\n$/, '') : null;
+  };
+  const [dir, common] = ['--git-dir', '--git-common-dir'].map((name) => ask('rev-parse', name)).map((found) => found && realPath(path.resolve(ROOT, found)));
+  if (!dir || !common || ![dir, common, path.join(common, 'objects')].every(hasNoLinks)) return false;
+  if (inside(ROOT, dir)) return inside(ROOT, common);
+  const back = read(path.join(dir, 'gitdir'));
+  const linked = back && realPath(path.resolve(dir, back.trim())) === realPath(p('.git'));
+  const named = linked ? null : ask('config', '--file', path.join(dir, 'config'), 'core.worktree');
+  return inside(common, dir) && Boolean(linked || (named && realPath(path.resolve(dir, named)) === ROOT));
+}
+
+const guards = new Map();
+function guardSettings() {
+  if (guards.has(ROOT)) return guards.get(ROOT);
+  const base = [['core.fsmonitor', 'false'], ['core.hooksPath', '/dev/null']];
+  const res = spawnSync('git', ['config', '--list', '--show-scope', '--name-only', '-z'], { cwd: ROOT, encoding: 'utf8', timeout: LIMITS.followMs, env: gitEnv(process.env, base) });
+  if (res.status !== 0 || !ownsGitDir(gitEnv(process.env, base))) return null;
+  const parts = res.stdout.split('\0');
+  const own = parts.filter((_, i) => i % 2 === 1 && /^(local|worktree)$/.test(parts[i - 1]));
+  const names = (kind) => [...new Set(own.filter((key) => key.startsWith(`${kind}.`) && key.lastIndexOf('.') > kind.length).map((key) => key.slice(0, key.lastIndexOf('.'))))];
+  const filters = names('filter').flatMap((name) => [[`${name}.clean`, ''], [`${name}.smudge`, ''], [`${name}.process`, ''], [`${name}.required`, 'false']]);
+  const settings = [...base, ...filters];
+  guards.set(ROOT, settings);
+  return settings;
+}
+
+function guardedGit(args, env) {
+  const settings = guardSettings();
+  if (!settings) return { args: ['--agent-arche-could-not-read-the-git-config'], env };
+  const at = args.findIndex((arg) => arg === 'diff' || arg === 'status');
+  const flags = args[at] === 'diff' ? ['--no-ext-diff', '--no-textconv', '--ignore-submodules=all'] : ['--ignore-submodules=all'];
+  return { args: at < 0 ? args : [...args.slice(0, at + 1), ...flags, ...args.slice(at + 1)], env: gitEnv(env, settings) };
+}
+
+function readOwn(file) {
+  if (!inOtherProject()) return read(file);
+  const real = realPath(file);
+  const text = inside(ROOT, real) ? read(real) : null;
+  return realPath(file) === real ? text : null;
+}
+
 function git(args, opts = {}) {
   if (outOfTime()) return null;
   const limit = deadline === Infinity ? {} : { timeout: Math.max(1, deadline - Date.now()) };
-  const res = spawnSync('git', args, { cwd: ROOT, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...limit, ...opts });
+  const guard = inOtherProject() && !commandsAllowed() ? guardedGit(args, opts.env || process.env) : {};
+  const res = spawnSync('git', guard.args || args, { cwd: ROOT, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...limit, ...opts, ...(guard.env && { env: guard.env }) });
   return res.status === 0 ? res.stdout.replace(/\s+$/, '') : null;
 }
 
@@ -129,13 +198,16 @@ function detectChecks() {
 
 function config() {
   const saved = readJson(CONFIG_FILE(), {});
-  const detected = inOtherProject() && !fs.existsSync(CONFIG_FILE()) ? { fast: null, full: null, file: null } : detectChecks();
+  const none = { fast: null, full: null, file: null };
+  const checks = inOtherProject() && !fs.existsSync(CONFIG_FILE()) ? none : { ...detectChecks(), ...(saved.checks || {}) };
+  const allowed = commandsAllowed();
   return {
     baseBranch: saved.baseBranch || null,
     secondLookLines: saved.secondLookLines ?? LIMITS.secondLookLines,
     reviewBefore: [saved.reviewBefore || []].flat(),
     crossReview: readJson(USER_CONFIG(), {}).crossReview === true && saved.crossReview !== false,
-    checks: { ...detected, ...(saved.checks || {}) },
+    checks: allowed ? checks : none,
+    skippedChecks: !allowed && Object.values(checks).some(Boolean),
   };
 }
 
@@ -218,8 +290,7 @@ const OLD_FIELDS = ['kind', 'summary', 'review_after', 'verified_commit', 'last_
 const OLD_STATUS = { active: 'stable', superseded: 'deprecated' };
 
 function loadCards() {
-  return cardFiles().map((file) => {
-    const text = read(file);
+  return cardFiles().map((file) => ({ file, text: readOwn(file) })).filter(({ text }) => text !== null || !inOtherProject()).map(({ file, text }) => {
     const fm = parseFrontmatter(text);
     const d = fm ? fm.data : {};
     const list = (v) => (Array.isArray(v) ? v : v ? [v] : []);
@@ -590,9 +661,14 @@ function runShell(command) {
   return { ok: res.status === 0, output: `${res.stdout || ''}\n${res.stderr || ''}` };
 }
 
+function skippedNote() {
+  return `agent-arche does not run the check commands of ${ROOT}, also not before a push, because the user has not allowed it. Only the user can: with "runCommandsIn": ["<this or a parent folder>"] in ${path.join(HOME, '.agent-arche', 'config.json')}.`;
+}
+
 function runCheck(full) {
   const cfg = config();
   const command = full ? cfg.checks.full || cfg.checks.fast : cfg.checks.fast;
+  if (!command && cfg.skippedChecks) return { ok: true, skipped: true, message: `Nothing was run. ${skippedNote()}` };
   if (!command) return { ok: true, skipped: true, message: 'No checks configured (set checks in .agent-arche/config.json).' };
   const before = treeKey();
   const local = readJson(LOCAL_FILE(), {});
@@ -785,6 +861,18 @@ function forgetOldProjects() {
   }
 }
 
+function skippedOnce(session) {
+  if (!config().skippedChecks) return '';
+  const told = SESSION_FILE(session).replace(/\.json$/, '.told');
+  try {
+    fs.mkdirSync(path.dirname(told), { recursive: true });
+    fs.writeFileSync(told, '', { flag: 'wx' });
+  } catch (error) {
+    if (error.code === 'EEXIST') return '';
+  }
+  return skippedNote();
+}
+
 function followProject(session) {
   const start = startingPoint();
   const ready = Boolean(start?.base?.tree) && !outOfTime();
@@ -797,9 +885,10 @@ function followProject(session) {
     if (error.code !== 'EEXIST') throw error;
     return {};
   }
-  const manifest = read(p('memory', 'manifest.md'));
+  const manifest = readOwn(p('memory', 'manifest.md'));
+  const incomplete = ready ? '' : `agent-arche could not take a full starting point of ${ROOT}, so this session gets no second look and no test guard there.`;
   return {
-    warning: ready ? '' : `agent-arche could not take a full starting point of ${ROOT}, so this session gets no second look and no test guard there.`,
+    warning: [incomplete, skippedOnce(session)].filter(Boolean).join('\n'),
     note: manifest ? `Memory of ${ROOT}:\n${manifest.trim().slice(0, LIMITS.manifestChars)}\nMore: \`${archeCmd()} mem query "<task>"\`.` : '',
   };
 }
@@ -1002,11 +1091,13 @@ const ROUTING = {
   codex: 'Spawn subagents only when it saves main context: explorer for wide searches or reading many files; test-runner for test/build runs with long output; reviewer for diff-review or thermo-nuclear-code-quality-review in a fresh context. Do short lookups and all implementation yourself.',
 };
 
+const isLink = (file) => fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink() ?? false;
+
 function startingPoint() {
   const key = treeKey();
   if (!key) return null;
   const head = git(['rev-parse', '--short', 'HEAD']);
-  const base = head && { head, tree: snapshot(), dirtyTests: savedVersions(workingTreeFiles().filter((f) => TEST_FILE.test(f))), askedTests: '' };
+  const base = head && { head, tree: snapshot(), dirtyTests: savedVersions(workingTreeFiles().filter((f) => TEST_FILE.test(f) && !isLink(p(f)))), askedTests: '' };
   return { key, base };
 }
 
@@ -1284,7 +1375,10 @@ function projectsAnswer(input) {
     || (handing && within(LIMITS.gateMs, () => handoverProblem(String(input.session_id || 'default'))));
   if (problem) return deny(problem);
   if (!HOME || !input.session_id || process.env.ARCHE_REVIEWER) return emit({});
-  return tell(followProjects(input.session_id, new Set(effects.writes.map(projectAt).filter(Boolean))));
+  const followed = followProjects(input.session_id, new Set(effects.writes.map(projectAt).filter(Boolean)));
+  const pushed = pushing ? [...new Set((effects.pushes || []).map(projectAt).filter(Boolean))] : [];
+  const skipped = pushed.map((root) => inProject(root, () => skippedOnce(input.session_id)));
+  return tell({ ...followed, warning: [followed.warning, ...skipped].filter(Boolean).join('\n') });
 }
 
 function hookPreTool(input) {
